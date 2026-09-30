@@ -1,4 +1,5 @@
 use crate::{gdt, hlt_loop, print, println};
+use core::sync::atomic::{AtomicU64, Ordering};
 use lazy_static::lazy_static;
 use pic8259::ChainedPics;
 use spin;
@@ -6,6 +7,22 @@ use x86_64::structures::idt::{InterruptDescriptorTable, InterruptStackFrame, Pag
 
 pub const PIC_1_OFFSET: u8 = 32;
 pub const PIC_2_OFFSET: u8 = PIC_1_OFFSET + 8;
+
+struct TickCounter(AtomicU64);
+
+impl TickCounter {
+    const fn new() -> Self {
+        Self(AtomicU64::new(0))
+    }
+
+    fn increment(&self) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn read(&self) -> u64 {
+        self.0.load(Ordering::Relaxed)
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 #[repr(u8)]
@@ -86,6 +103,18 @@ extern "x86-interrupt" fn keyboard_interrupt_handler(_stack_frame: InterruptStac
         PICS.lock()
             .notify_end_of_interrupt(InterruptIndex::Keyboard.as_u8());
     }
+}
+
+#[test_case]
+fn tick_counter_advances_once_per_increment() {
+    let counter = TickCounter::new();
+    assert_eq!(counter.read(), 0);
+
+    counter.increment();
+    assert_eq!(counter.read(), 1);
+
+    counter.increment();
+    assert_eq!(counter.read(), 2);
 }
 
 #[test_case]
