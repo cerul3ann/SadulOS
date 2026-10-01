@@ -22,7 +22,7 @@
 | Карточка | Приоритет | Зависит от | Статус | Результат |
 |---|---|---|---|---|
 | [OS-05 · Реализовать счётчик тиков](OS-05_TICK_COUNTER.md) | P0 | OS-04 | DONE | [tick_counter_advances_once_per_increment](../../src/interrupts.rs) |
-| [OS-06 · Убрать вывод из IRQ0](OS-06_TIMER_IRQ.md) | P0 | OS-05 | TODO | — |
+| [OS-06 · Убрать вывод из IRQ0](OS-06_TIMER_IRQ.md) | P0 | OS-05 | DONE | [IRQ0](../../src/interrupts.rs) |
 
 ## 2. Строка ввода
 

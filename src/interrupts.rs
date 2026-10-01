@@ -1,4 +1,4 @@
-use crate::{gdt, hlt_loop, print, println};
+use crate::{gdt, hlt_loop, println};
 use core::sync::atomic::{AtomicU64, Ordering};
 use lazy_static::lazy_static;
 use pic8259::ChainedPics;
@@ -22,6 +22,13 @@ impl TickCounter {
     fn read(&self) -> u64 {
         self.0.load(Ordering::Relaxed)
     }
+}
+
+static TIMER_TICKS: TickCounter = TickCounter::new();
+
+/// Returns the number of timer interrupts handled without resetting it.
+pub fn ticks() -> u64 {
+    TIMER_TICKS.read()
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -85,7 +92,7 @@ extern "x86-interrupt" fn double_fault_handler(
 }
 
 extern "x86-interrupt" fn timer_interrupt_handler(_stack_frame: InterruptStackFrame) {
-    print!(".");
+    TIMER_TICKS.increment();
     unsafe {
         PICS.lock()
             .notify_end_of_interrupt(InterruptIndex::Timer.as_u8());
