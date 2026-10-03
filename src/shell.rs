@@ -23,6 +23,19 @@ impl Line {
         true
     }
 
+    pub(crate) fn pop(&mut self) -> bool {
+        if self.len == 0 {
+            return false;
+        }
+
+        self.len -= 1;
+        true
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.len = 0;
+    }
+
     pub(crate) fn as_str(&self) -> &str {
         // Only printable ASCII can be added to the occupied prefix.
         core::str::from_utf8(&self.bytes[..self.len]).expect("line contains only printable ASCII")
@@ -40,6 +53,58 @@ mod tests {
         assert!(line.push(b' '), "space must be accepted");
         assert!(line.push(b'~'), "tilde must be accepted");
         assert_eq!(line.as_str(), " ~");
+    }
+
+    #[test_case]
+    fn line_clear_is_idempotent_and_reuses_the_buffer() {
+        let mut line = Line::new();
+        for &byte in b"previous text" {
+            assert!(line.push(byte));
+        }
+
+        line.clear();
+        assert_eq!(line.as_str(), "", "clear must remove visible content");
+        line.clear();
+        assert_eq!(line.as_str(), "");
+        assert!(!line.pop());
+
+        assert!(line.push(b'O'));
+        assert!(line.push(b'K'));
+        assert_eq!(line.as_str(), "OK");
+    }
+
+    #[test_case]
+    fn line_pop_handles_empty_and_single_byte() {
+        let mut line = Line::new();
+        assert!(!line.pop());
+        assert!(!line.pop());
+        assert_eq!(line.as_str(), "");
+
+        assert!(line.push(b'X'));
+        assert!(line.pop(), "pop must report removal");
+        assert_eq!(line.as_str(), "");
+        assert!(!line.pop());
+    }
+
+    #[test_case]
+    fn line_pop_reopens_one_slot_in_a_full_line() {
+        let mut line = Line::new();
+        let original: &[u8; 72] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789abcdefghXY";
+        let replaced: &[u8; 72] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789abcdefghXZ";
+        for &byte in original {
+            assert!(line.push(byte));
+        }
+
+        assert!(!line.push(b'!'));
+        assert_eq!(line.as_str().as_bytes(), original);
+        assert!(line.pop(), "pop must report removal from a full line");
+        assert_eq!(line.as_str().as_bytes(), &original[..71]);
+        assert!(line.push(b'Z'));
+        assert_eq!(line.as_str().as_bytes(), replaced);
+        assert!(!line.push(b'?'));
+        assert_eq!(line.as_str().as_bytes(), replaced);
     }
 
     #[test_case]
