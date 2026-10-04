@@ -30,7 +30,7 @@
 |---|---|---|---|---|
 | [OS-07 · Ограничить строку ввода](OS-07_LINE_BUFFER.md) | P0 | OS-06 | DONE | [Line tests](../../src/shell.rs) |
 | [OS-08 · Реализовать удаление и сброс строки](OS-08_LINE_EDIT.md) | P0 | OS-07 | DONE | [Line editing tests](../../src/shell.rs) |
-| [OS-09 · Разобрать команду и аргумент](console/OS-09_PARSER.md) | P0 | OS-08 | TODO | — |
+| [OS-09 · Разобрать команду и аргумент](console/OS-09_PARSER.md) | P0 | OS-08 | DONE | [Parser tests](../../src/shell.rs) |
 
 ## 3. Консоль
 

@@ -42,9 +42,72 @@ impl Line {
     }
 }
 
+/// Borrows the command and its argument after trimming literal ASCII spaces.
+pub(crate) fn parse(line: &str) -> (&str, &str) {
+    let line = line.trim_matches(' ');
+    match line.split_once(' ') {
+        Some((command, argument)) => (command, argument.trim_start_matches(' ')),
+        None => (line, &line[line.len()..]),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::Line;
+    use super::{Line, parse};
+
+    #[test_case]
+    fn parse_command_without_argument_trims_edge_spaces() {
+        assert_eq!(parse("help"), ("help", ""));
+        assert_eq!(parse("  help   "), ("help", ""));
+    }
+
+    #[test_case]
+    fn parse_empty_and_space_only_lines() {
+        assert_eq!(parse(""), ("", ""));
+        assert_eq!(parse("   "), ("", ""));
+    }
+
+    #[test_case]
+    fn parse_preserves_inner_spaces_in_the_argument() {
+        assert_eq!(parse("echo  one  two"), ("echo", "one  two"));
+        assert_eq!(parse("  echo  one  two  "), ("echo", "one  two"));
+    }
+
+    #[test_case]
+    fn parse_only_uses_literal_spaces() {
+        assert_eq!(
+            parse("\thelp\t one\t  two\t"),
+            ("\thelp\t", "one\t  two\t"),
+        );
+    }
+
+    #[test_case]
+    fn parse_returns_subslices_of_its_input() {
+        let data = *b"  echo  one  two  ";
+        let input = core::str::from_utf8(&data).unwrap();
+        let (command, argument) = parse(input);
+        assert_eq!(command.as_ptr(), input[2..6].as_ptr());
+        assert_eq!(argument.as_ptr(), input[8..16].as_ptr());
+
+        let data = *b"  help  ";
+        let input = core::str::from_utf8(&data).unwrap();
+        let (command, argument) = parse(input);
+        assert_eq!(command.as_ptr(), input[2..6].as_ptr());
+        assert!(argument.is_empty());
+        let start = input.as_ptr() as usize;
+        assert!((start..=start + input.len()).contains(&(argument.as_ptr() as usize)));
+
+        let data = *b"   ";
+        let spaces = core::str::from_utf8(&data).unwrap();
+        for input in [spaces, &spaces[1..1]] {
+            let (command, argument) = parse(input);
+            assert_eq!((command, argument), ("", ""));
+            let start = input.as_ptr() as usize;
+            let source = start..=start + input.len();
+            assert!(source.contains(&(command.as_ptr() as usize)));
+            assert!(source.contains(&(argument.as_ptr() as usize)));
+        }
+    }
 
     #[test_case]
     fn line_accepts_printable_ascii_boundaries() {
