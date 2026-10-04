@@ -131,6 +131,27 @@ impl Writer {
         self.column_position = 0;
     }
 
+    fn erase_last(&mut self) {
+        if self.column_position == 0 {
+            return;
+        }
+
+        self.column_position -= 1;
+        let col = self.column_position;
+        let color_code = self.color_code;
+        self.buffer.chars[BUFFER_HEIGHT - 1][col].write(ScreenChar {
+            ascii_character: b' ',
+            color_code,
+        });
+    }
+
+    fn clear_screen(&mut self) {
+        for row in 0..BUFFER_HEIGHT {
+            self.clear_row(row);
+        }
+        self.column_position = 0;
+    }
+
     /// Clears a row by overwriting it with blank characters.
     fn clear_row(&mut self, row: usize) {
         let blank = ScreenChar {
@@ -172,6 +193,184 @@ pub fn _print(args: fmt::Arguments) {
 
     interrupts::without_interrupts(|| {
         WRITER.lock().write_fmt(args).unwrap();
+    });
+}
+
+/// Erases the last character on the current line, if any.
+pub(crate) fn erase_last() {
+    use x86_64::instructions::interrupts;
+
+    interrupts::without_interrupts(|| {
+        WRITER.lock().erase_last();
+    });
+}
+
+/// Clears the visible text buffer and resets the column.
+pub(crate) fn clear_screen() {
+    use x86_64::instructions::interrupts;
+
+    interrupts::without_interrupts(|| {
+        WRITER.lock().clear_screen();
+    });
+}
+
+#[test_case]
+fn test_clear_screen_clears_all_cells_and_resets_column() {
+    use x86_64::instructions::interrupts;
+
+    interrupts::without_interrupts(|| {
+        let color = ColorCode::new(Color::White, Color::Blue);
+        let dirty = ScreenChar {
+            ascii_character: b'#',
+            color_code: ColorCode::new(Color::Red, Color::Black),
+        };
+        let previous_color = {
+            let mut writer = WRITER.lock();
+            let previous_color = writer.color_code;
+            writer.color_code = color;
+            writer.column_position = 3;
+            writer.buffer.chars[0][0].write(dirty);
+            writer.buffer.chars[BUFFER_HEIGHT / 2][BUFFER_WIDTH / 2].write(dirty);
+            writer.buffer.chars[BUFFER_HEIGHT - 1][BUFFER_WIDTH - 1].write(dirty);
+            previous_color
+        };
+
+        for _ in 0..2 {
+            clear_screen();
+            let writer = WRITER.lock();
+            assert_eq!(
+                writer.column_position, 0,
+                "clear_screen must reset the column"
+            );
+            assert_eq!(writer.color_code, color);
+            let blank = ScreenChar {
+                ascii_character: b' ',
+                color_code: color,
+            };
+            for row in &writer.buffer.chars {
+                for cell in row {
+                    assert_eq!(cell.read(), blank);
+                }
+            }
+        }
+
+        let mut writer = WRITER.lock();
+        writer.write_byte(b'X');
+        assert_eq!(writer.column_position, 1);
+        assert_eq!(
+            writer.buffer.chars[BUFFER_HEIGHT - 1][0].read(),
+            ScreenChar {
+                ascii_character: b'X',
+                color_code: color,
+            },
+        );
+        writer.color_code = previous_color;
+    });
+}
+
+#[test_case]
+fn test_erase_last_erases_one_cell_and_reuses_column() {
+    use x86_64::instructions::interrupts;
+
+    interrupts::without_interrupts(|| {
+        let row = BUFFER_HEIGHT - 1;
+        let old_color = ColorCode::new(Color::White, Color::Red);
+        let color = ColorCode::new(Color::LightGreen, Color::Blue);
+        let previous_color = {
+            let mut writer = WRITER.lock();
+            let previous_color = writer.color_code;
+            writer.color_code = old_color;
+            writer.column_position = 0;
+            writer.write_string("os> A");
+            assert_eq!(writer.column_position, 5);
+            writer.color_code = color;
+            previous_color
+        };
+
+        erase_last();
+        let mut writer = WRITER.lock();
+        assert_eq!(
+            writer.column_position, 4,
+            "erase_last must step back one column"
+        );
+        assert_eq!(
+            writer.buffer.chars[row][4].read(),
+            ScreenChar {
+                ascii_character: b' ',
+                color_code: color,
+            },
+        );
+        for (col, &byte) in b"os> ".iter().enumerate() {
+            assert_eq!(
+                writer.buffer.chars[row][col].read(),
+                ScreenChar {
+                    ascii_character: byte,
+                    color_code: old_color,
+                },
+            );
+        }
+        writer.write_byte(b'B');
+        assert_eq!(writer.column_position, 5);
+        assert_eq!(
+            writer.buffer.chars[row][4].read(),
+            ScreenChar {
+                ascii_character: b'B',
+                color_code: color,
+            },
+        );
+        writer.color_code = previous_color;
+    });
+}
+
+#[test_case]
+fn test_erase_last_respects_column_bounds() {
+    use x86_64::instructions::interrupts;
+
+    interrupts::without_interrupts(|| {
+        let row = BUFFER_HEIGHT - 1;
+        let sentinel = ScreenChar {
+            ascii_character: b'@',
+            color_code: ColorCode::new(Color::LightCyan, Color::Black),
+        };
+        {
+            let mut writer = WRITER.lock();
+            writer.column_position = 0;
+            writer.buffer.chars[row - 1][BUFFER_WIDTH - 1].write(sentinel);
+            writer.buffer.chars[row][0].write(sentinel);
+        }
+
+        erase_last();
+        {
+            let mut writer = WRITER.lock();
+            assert_eq!(writer.column_position, 0);
+            assert_eq!(writer.buffer.chars[row - 1][BUFFER_WIDTH - 1].read(), sentinel);
+            assert_eq!(writer.buffer.chars[row][0].read(), sentinel);
+            for col in 0..BUFFER_WIDTH {
+                writer.write_byte(b'A' + (col % 26) as u8);
+            }
+            assert_eq!(writer.column_position, BUFFER_WIDTH);
+        }
+
+        erase_last();
+        let writer = WRITER.lock();
+        assert_eq!(writer.column_position, BUFFER_WIDTH - 1);
+        assert_eq!(writer.buffer.chars[row - 1][BUFFER_WIDTH - 1].read(), sentinel);
+        for col in 0..BUFFER_WIDTH - 1 {
+            assert_eq!(
+                writer.buffer.chars[row][col].read(),
+                ScreenChar {
+                    ascii_character: b'A' + (col % 26) as u8,
+                    color_code: writer.color_code,
+                },
+            );
+        }
+        assert_eq!(
+            writer.buffer.chars[row][BUFFER_WIDTH - 1].read(),
+            ScreenChar {
+                ascii_character: b' ',
+                color_code: writer.color_code,
+            },
+        );
     });
 }
 

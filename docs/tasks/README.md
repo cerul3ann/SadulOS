@@ -36,7 +36,7 @@
 
 | Карточка | Приоритет | Зависит от | Статус | Результат |
 |---|---|---|---|---|
-| [OS-10 · Добавить стирание символа и очистку VGA](console/OS-10_VGA_EDIT.md) | P0 | OS-09 | TODO | — |
+| [OS-10 · Добавить стирание символа и очистку VGA](console/OS-10_VGA_EDIT.md) | P0 | OS-09 | DONE | [VGA tests](../../src/vga_buffer.rs) |
 | [OS-11 · Оформить заголовок и приглашение](console/OS-11_PROMPT.md) | P0 | OS-10 | TODO | — |
 | [OS-12 · Связать редактор с выводом](console/OS-12_SHELL_INPUT.md) | P0 | OS-11 | TODO | — |
 | [OS-13 · Подключить асинхронный ввод](console/OS-13_KEYBOARD.md) | P0 | OS-12 | TODO | — |
