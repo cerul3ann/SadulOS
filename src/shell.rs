@@ -1,3 +1,5 @@
+pub(crate) const BANNER: &str = "SadulOS | Type help for commands";
+
 const LINE_CAPACITY: usize = 72;
 
 pub(crate) struct Line {
@@ -53,7 +55,15 @@ pub(crate) fn parse(line: &str) -> (&str, &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Line, parse};
+    use super::{BANNER, Line, parse};
+
+    #[test_case]
+    fn banner_names_the_console_and_fits_one_ascii_row() {
+        assert!(BANNER.starts_with("SadulOS"), "banner must identify SadulOS");
+        assert!(BANNER.split(' ').any(|word| word == "help"));
+        assert!(BANNER.len() <= 80);
+        assert!(BANNER.bytes().all(|byte| (b' '..=b'~').contains(&byte)));
+    }
 
     #[test_case]
     fn parse_command_without_argument_trims_edge_spaces() {

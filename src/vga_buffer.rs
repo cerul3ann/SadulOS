@@ -152,6 +152,13 @@ impl Writer {
         self.column_position = 0;
     }
 
+    fn prompt(&mut self) {
+        let previous_color = self.color_code;
+        self.color_code = ColorCode::new(Color::LightCyan, Color::Black);
+        self.write_string("os> ");
+        self.color_code = previous_color;
+    }
+
     /// Clears a row by overwriting it with blank characters.
     fn clear_row(&mut self, row: usize) {
         let blank = ScreenChar {
@@ -211,6 +218,66 @@ pub(crate) fn clear_screen() {
 
     interrupts::without_interrupts(|| {
         WRITER.lock().clear_screen();
+    });
+}
+
+/// Writes the console prompt in its own color.
+pub(crate) fn prompt() {
+    use x86_64::instructions::interrupts;
+
+    interrupts::without_interrupts(|| {
+        WRITER.lock().prompt();
+    });
+}
+
+#[test_case]
+fn test_prompt_writes_four_cells_and_restores_writer_color() {
+    use x86_64::instructions::interrupts;
+
+    interrupts::without_interrupts(|| {
+        let row = BUFFER_HEIGHT - 1;
+        let original = ColorCode::new(Color::LightRed, Color::Blue);
+        let sentinel = ScreenChar {
+            ascii_character: b'@',
+            color_code: ColorCode::new(Color::White, Color::Red),
+        };
+        let previous_color = {
+            let mut writer = WRITER.lock();
+            let previous_color = writer.color_code;
+            writer.color_code = original;
+            writer.column_position = 0;
+            writer.buffer.chars[row][4].write(sentinel);
+            writer.buffer.chars[row][5].write(sentinel);
+            previous_color
+        };
+
+        prompt();
+        let mut writer = WRITER.lock();
+        assert_eq!(writer.column_position, 4, "prompt must write four cells");
+        assert_eq!(writer.color_code, original);
+        for (col, &byte) in b"os> ".iter().enumerate() {
+            assert_eq!(
+                writer.buffer.chars[row][col].read(),
+                ScreenChar {
+                    ascii_character: byte,
+                    color_code: ColorCode(0x0b),
+                },
+            );
+        }
+        assert_eq!(writer.buffer.chars[row][4].read(), sentinel);
+        assert_eq!(writer.buffer.chars[row][5].read(), sentinel);
+
+        writer.write_byte(b'X');
+        assert_eq!(writer.column_position, 5);
+        assert_eq!(
+            writer.buffer.chars[row][4].read(),
+            ScreenChar {
+                ascii_character: b'X',
+                color_code: original,
+            },
+        );
+        assert_eq!(writer.buffer.chars[row][5].read(), sentinel);
+        writer.color_code = previous_color;
     });
 }
 
