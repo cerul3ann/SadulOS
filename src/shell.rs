@@ -53,9 +53,196 @@ pub(crate) fn parse(line: &str) -> (&str, &str) {
     }
 }
 
+pub(crate) struct Shell {
+    line: Line,
+}
+
+#[cfg_attr(test, derive(Clone, Copy, Debug, Eq, PartialEq))]
+enum Output {
+    Echo(u8),
+    Erase,
+    NewLine,
+    Prompt,
+}
+
+impl Shell {
+    pub(crate) const fn new() -> Self {
+        Self { line: Line::new() }
+    }
+
+    pub(crate) fn on_char(&mut self, character: char) {
+        self.handle_char(character, |output| match output {
+            Output::Echo(byte) => crate::print!("{}", char::from(byte)),
+            Output::Erase => crate::vga_buffer::erase_last(),
+            Output::NewLine => crate::println!(),
+            Output::Prompt => crate::vga_buffer::prompt(),
+        });
+    }
+
+    fn handle_char(&mut self, character: char, mut emit: impl FnMut(Output)) {
+        match character {
+            '\x08' => {
+                if self.line.pop() {
+                    emit(Output::Erase);
+                }
+            }
+            '\r' | '\n' => {
+                self.line.clear();
+                emit(Output::NewLine);
+                emit(Output::Prompt);
+            }
+            ' '..='~' => {
+                let byte = character as u8;
+                if self.line.push(byte) {
+                    emit(Output::Echo(byte));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{BANNER, Line, parse};
+    use super::{BANNER, Line, Output, Shell, parse};
+
+    struct TestOutput {
+        events: [Option<Output>; 80],
+        count: usize,
+        row: [u8; 80],
+        column: usize,
+    }
+
+    impl TestOutput {
+        fn new() -> Self {
+            let mut row = [b' '; 80];
+            row[..4].copy_from_slice(b"os> ");
+            Self {
+                events: [None; 80],
+                count: 0,
+                row,
+                column: 4,
+            }
+        }
+
+        fn type_char(&mut self, shell: &mut Shell, character: char) {
+            shell.handle_char(character, |output| {
+                self.events[self.count] = Some(output);
+                self.count += 1;
+                match output {
+                    Output::Echo(byte) => {
+                        self.row[self.column] = byte;
+                        self.column += 1;
+                    }
+                    Output::Erase => {
+                        self.column -= 1;
+                        self.row[self.column] = b' ';
+                    }
+                    Output::NewLine => {
+                        self.row.fill(b' ');
+                        self.column = 0;
+                    }
+                    Output::Prompt => {
+                        self.row[..4].copy_from_slice(b"os> ");
+                        self.column = 4;
+                    }
+                }
+            });
+        }
+    }
+
+    #[test_case]
+    fn shell_backspace_only_erases_accepted_characters() {
+        let mut shell = Shell::new();
+        let mut output = TestOutput::new();
+        output.type_char(&mut shell, '\x08');
+        output.type_char(&mut shell, '\x08');
+        assert_eq!(output.count, 0);
+        assert_eq!(output.column, 4);
+        assert_eq!(&output.row[..4], b"os> ");
+
+        output.type_char(&mut shell, 'A');
+        output.type_char(&mut shell, 'B');
+        assert_eq!(shell.line.as_str(), "AB");
+        assert_eq!(&output.row[..6], b"os> AB");
+
+        output.type_char(&mut shell, '\x08');
+        assert_eq!(shell.line.as_str(), "A");
+        assert_eq!(&output.row[..6], b"os> A ");
+        output.type_char(&mut shell, '\x08');
+        assert_eq!(shell.line.as_str(), "");
+        assert_eq!(&output.row[..6], b"os>   ");
+
+        output.type_char(&mut shell, '\x08');
+        assert_eq!(output.column, 4);
+        assert_eq!(&output.row[..6], b"os>   ");
+        assert_eq!(
+            &output.events[..output.count],
+            &[
+                Some(Output::Echo(b'A')),
+                Some(Output::Echo(b'B')),
+                Some(Output::Erase),
+                Some(Output::Erase),
+            ],
+        );
+    }
+
+    #[test_case]
+    fn shell_enter_resets_the_line_and_prompts_once_per_enter() {
+        let mut shell = Shell::new();
+        let mut output = TestOutput::new();
+        output.type_char(&mut shell, 'A');
+        output.type_char(&mut shell, '\r');
+        assert_eq!(shell.line.as_str(), "");
+        assert_eq!(&output.row[..5], b"os>  ");
+        output.type_char(&mut shell, '\n');
+        assert_eq!(shell.line.as_str(), "");
+        assert_eq!(output.column, 4);
+        assert_eq!(&output.row[..5], b"os>  ");
+        assert_eq!(
+            &output.events[..output.count],
+            &[
+                Some(Output::Echo(b'A')),
+                Some(Output::NewLine),
+                Some(Output::Prompt),
+                Some(Output::NewLine),
+                Some(Output::Prompt),
+            ],
+        );
+        output.type_char(&mut shell, 'B');
+        assert_eq!(shell.line.as_str(), "B");
+        assert_eq!(&output.row[..5], b"os> B");
+    }
+
+    #[test_case]
+    fn shell_rejections_do_not_change_the_line_or_output() {
+        let mut shell = Shell::new();
+        let mut output = TestOutput::new();
+        let expected: &[u8; 72] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789abcdefghXY";
+        for &byte in &expected[..2] {
+            output.type_char(&mut shell, char::from(byte));
+        }
+
+        for character in ['\x1f', '\x7f', '\u{0141}'] {
+            output.type_char(&mut shell, character);
+            assert_eq!(output.count, 2);
+            assert_eq!(shell.line.as_str(), "AB");
+            assert_eq!(&output.row[..7], b"os> AB ");
+        }
+
+        for &byte in &expected[2..] {
+            output.type_char(&mut shell, char::from(byte));
+        }
+        let row_before = output.row;
+        output.type_char(&mut shell, 'Z');
+        assert_eq!(output.count, 72);
+        assert_eq!(output.column, 76);
+        assert_eq!(shell.line.as_str().as_bytes(), expected);
+        assert_eq!(&output.row[..4], b"os> ");
+        assert_eq!(&output.row[4..76], expected);
+        assert_eq!(output.row, row_before);
+    }
 
     #[test_case]
     fn banner_names_the_console_and_fits_one_ascii_row() {

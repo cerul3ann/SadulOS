@@ -38,7 +38,7 @@
 |---|---|---|---|---|
 | [OS-10 · Добавить стирание символа и очистку VGA](console/OS-10_VGA_EDIT.md) | P0 | OS-09 | DONE | [VGA tests](../../src/vga_buffer.rs) |
 | [OS-11 · Оформить заголовок и приглашение](console/OS-11_PROMPT.md) | P0 | OS-10 | DONE | [Prompt test](../../src/vga_buffer.rs), [banner test](../../src/shell.rs) |
-| [OS-12 · Связать редактор с выводом](console/OS-12_SHELL_INPUT.md) | P0 | OS-11 | TODO | — |
+| [OS-12 · Связать редактор с выводом](console/OS-12_SHELL_INPUT.md) | P0 | OS-11 | DONE | [Shell input tests](../../src/shell.rs) |
 | [OS-13 · Подключить асинхронный ввод](console/OS-13_KEYBOARD.md) | P0 | OS-12 | TODO | — |
 | [OS-14 · Добавить базовые команды](console/OS-14_COMMANDS.md) | P0 | OS-13 | TODO | — |
 | [OS-15 · Проверить консоль под нагрузкой](console/OS-15_SHELL_CHECK.md) | P0 | OS-14 | TODO | — |
