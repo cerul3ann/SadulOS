@@ -1,4 +1,8 @@
-use crate::{print, println};
+use crate::{
+    println,
+    shell::{BANNER, Shell},
+    vga_buffer,
+};
 use conquer_once::spin::OnceCell;
 use core::{
     pin::Pin,
@@ -66,7 +70,8 @@ impl Stream for ScancodeStream {
     }
 }
 
-pub async fn print_keypresses() {
+/// Reads decoded keyboard input and updates the console outside the IRQ handler.
+pub async fn run_shell() {
     let mut scancodes = ScancodeStream::new();
     let mut keyboard = Keyboard::new(
         ScancodeSet1::new(),
@@ -74,13 +79,14 @@ pub async fn print_keypresses() {
         HandleControl::Ignore,
     );
 
+    let mut shell = Shell::new();
+    println!("{}", BANNER);
+    vga_buffer::prompt();
+
     while let Some(scancode) = scancodes.next().await {
         if let Ok(Some(key_event)) = keyboard.add_byte(scancode) {
-            if let Some(key) = keyboard.process_keyevent(key_event) {
-                match key {
-                    DecodedKey::Unicode(character) => print!("{}", character),
-                    DecodedKey::RawKey(key) => print!("{:?}", key),
-                }
+            if let Some(DecodedKey::Unicode(character)) = keyboard.process_keyevent(key_event) {
+                shell.on_char(character);
             }
         }
     }
