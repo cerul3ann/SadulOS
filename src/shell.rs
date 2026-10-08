@@ -57,12 +57,13 @@ pub(crate) struct Shell {
     line: Line,
 }
 
-#[cfg_attr(test, derive(Clone, Copy, Debug, Eq, PartialEq))]
-enum Output {
+enum Output<'a> {
     Echo(u8),
     Erase,
     NewLine,
     Prompt,
+    TextLine(&'a str),
+    ClearScreen,
 }
 
 impl Shell {
@@ -76,10 +77,12 @@ impl Shell {
             Output::Erase => crate::vga_buffer::erase_last(),
             Output::NewLine => crate::println!(),
             Output::Prompt => crate::vga_buffer::prompt(),
+            Output::TextLine(text) => crate::println!("{}", text),
+            Output::ClearScreen => crate::vga_buffer::clear_screen(),
         });
     }
 
-    fn handle_char(&mut self, character: char, mut emit: impl FnMut(Output)) {
+    fn handle_char(&mut self, character: char, mut emit: impl for<'a> FnMut(Output<'a>)) {
         match character {
             '\x08' => {
                 if self.line.pop() {
@@ -87,8 +90,24 @@ impl Shell {
                 }
             }
             '\r' | '\n' => {
+                let (command, argument) = parse(self.line.as_str());
+                if command == "clear" {
+                    emit(Output::ClearScreen);
+                } else {
+                    emit(Output::NewLine);
+                    match command {
+                        "" => {}
+                        "help" => emit(Output::TextLine("help echo clear about")),
+                        "echo" => emit(Output::TextLine(argument)),
+                        "about" => {
+                            emit(Output::TextLine(
+                                "SadulOS | Based on Phil Opp's Writing an OS in Rust",
+                            ));
+                        }
+                        _ => emit(Output::TextLine("Unknown command. Try help.")),
+                    }
+                }
                 self.line.clear();
-                emit(Output::NewLine);
                 emit(Output::Prompt);
             }
             ' '..='~' => {
@@ -106,11 +125,23 @@ impl Shell {
 mod tests {
     use super::{BANNER, Line, Output, Shell, parse};
 
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum Event {
+        Echo(u8),
+        Erase,
+        NewLine,
+        Prompt,
+        TextLine,
+        ClearScreen,
+    }
+
     struct TestOutput {
-        events: [Option<Output>; 80],
+        events: [Option<Event>; 80],
         count: usize,
         row: [u8; 80],
         column: usize,
+        last_line: [u8; 80],
+        last_line_len: usize,
     }
 
     impl TestOutput {
@@ -122,31 +153,60 @@ mod tests {
                 count: 0,
                 row,
                 column: 4,
+                last_line: [0; 80],
+                last_line_len: 0,
             }
+        }
+
+        fn submit(&mut self, shell: &mut Shell, command: &str) {
+            for character in command.chars() {
+                self.type_char(shell, character);
+            }
+            self.type_char(shell, '\n');
+        }
+
+        fn last_response(&self) -> &[u8] {
+            &self.last_line[..self.last_line_len]
         }
 
         fn type_char(&mut self, shell: &mut Shell, character: char) {
             shell.handle_char(character, |output| {
-                self.events[self.count] = Some(output);
-                self.count += 1;
-                match output {
+                let event = match output {
                     Output::Echo(byte) => {
                         self.row[self.column] = byte;
                         self.column += 1;
+                        Event::Echo(byte)
                     }
                     Output::Erase => {
                         self.column -= 1;
                         self.row[self.column] = b' ';
+                        Event::Erase
                     }
                     Output::NewLine => {
                         self.row.fill(b' ');
                         self.column = 0;
+                        Event::NewLine
                     }
                     Output::Prompt => {
                         self.row[..4].copy_from_slice(b"os> ");
                         self.column = 4;
+                        Event::Prompt
                     }
-                }
+                    Output::TextLine(text) => {
+                        self.last_line_len = text.len();
+                        self.last_line[..text.len()].copy_from_slice(text.as_bytes());
+                        self.row.fill(b' ');
+                        self.column = 0;
+                        Event::TextLine
+                    }
+                    Output::ClearScreen => {
+                        self.row.fill(b' ');
+                        self.column = 0;
+                        Event::ClearScreen
+                    }
+                };
+                self.events[self.count] = Some(event);
+                self.count += 1;
             });
         }
     }
@@ -179,10 +239,10 @@ mod tests {
         assert_eq!(
             &output.events[..output.count],
             &[
-                Some(Output::Echo(b'A')),
-                Some(Output::Echo(b'B')),
-                Some(Output::Erase),
-                Some(Output::Erase),
+                Some(Event::Echo(b'A')),
+                Some(Event::Echo(b'B')),
+                Some(Event::Erase),
+                Some(Event::Erase),
             ],
         );
     }
@@ -202,13 +262,15 @@ mod tests {
         assert_eq!(
             &output.events[..output.count],
             &[
-                Some(Output::Echo(b'A')),
-                Some(Output::NewLine),
-                Some(Output::Prompt),
-                Some(Output::NewLine),
-                Some(Output::Prompt),
+                Some(Event::Echo(b'A')),
+                Some(Event::NewLine),
+                Some(Event::TextLine),
+                Some(Event::Prompt),
+                Some(Event::NewLine),
+                Some(Event::Prompt),
             ],
         );
+        assert_eq!(output.last_response(), b"Unknown command. Try help.");
         output.type_char(&mut shell, 'B');
         assert_eq!(shell.line.as_str(), "B");
         assert_eq!(&output.row[..5], b"os> B");
@@ -242,6 +304,60 @@ mod tests {
         assert_eq!(&output.row[..4], b"os> ");
         assert_eq!(&output.row[4..76], expected);
         assert_eq!(output.row, row_before);
+    }
+
+    #[test_case]
+    fn shell_commands_report_only_supported_commands_and_preserve_arguments() {
+        let mut shell = Shell::new();
+        let mut output = TestOutput::new();
+        output.submit(&mut shell, "help");
+        assert_eq!(output.last_response(), b"help echo clear about");
+        output.submit(&mut shell, "echo  one  two");
+        assert_eq!(output.last_response(), b"one  two");
+        output.submit(&mut shell, "about");
+        let text = core::str::from_utf8(output.last_response()).unwrap();
+        assert!(text.contains("SadulOS"));
+        assert!(text.contains("Phil Opp"));
+    }
+
+    #[test_case]
+    fn shell_clear_requests_a_clean_screen_then_one_prompt() {
+        let mut shell = Shell::new();
+        let mut output = TestOutput::new();
+        output.submit(&mut shell, "clear");
+        assert_eq!(
+            &output.events[5..output.count],
+            &[Some(Event::ClearScreen), Some(Event::Prompt)],
+        );
+        assert_eq!(shell.line.as_str(), "");
+        assert_eq!(output.column, 4);
+        assert_eq!(&output.row[..4], b"os> ");
+        assert!(output.row[4..].iter().all(|&byte| byte == b' '));
+    }
+
+    #[test_case]
+    fn shell_blank_input_is_silent_and_unknown_commands_do_not_block_echo() {
+        let mut shell = Shell::new();
+        let mut output = TestOutput::new();
+        output.submit(&mut shell, "");
+        output.submit(&mut shell, "   ");
+        assert_eq!(
+            &output.events[..output.count],
+            &[
+                Some(Event::NewLine),
+                Some(Event::Prompt),
+                Some(Event::Echo(b' ')),
+                Some(Event::Echo(b' ')),
+                Some(Event::Echo(b' ')),
+                Some(Event::NewLine),
+                Some(Event::Prompt),
+            ],
+        );
+        output.submit(&mut shell, "oops");
+        assert_eq!(output.last_response(), b"Unknown command. Try help.");
+        output.submit(&mut shell, "echo ok");
+        assert_eq!(output.last_response(), b"ok");
+        assert_eq!(shell.line.as_str(), "");
     }
 
     #[test_case]
