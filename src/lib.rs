@@ -14,6 +14,7 @@ pub mod interrupts;
 pub mod memory;
 pub mod serial;
 pub(crate) mod shell;
+pub mod stats;
 pub mod task;
 pub mod vga_buffer;
 
