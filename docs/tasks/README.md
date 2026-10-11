@@ -48,7 +48,7 @@
 | Карточка | Приоритет | Зависит от | Статус | Результат |
 |---|---|---|---|---|
 | [OS-16 · Посчитать доступные области памяти](diagnostics/OS-16_MEMORY_STATS.md) | P0 | OS-15 | DONE | [Memory stats tests](../../src/stats.rs) |
-| [OS-17 · Вывести число прерываний](diagnostics/OS-17_TICKS.md) | P0 | OS-06, OS-15 | TODO | — |
+| [OS-17 · Вывести число прерываний](diagnostics/OS-17_TICKS.md) | P0 | OS-06, OS-15 | DONE | [Счётчик IRQ0](../../src/interrupts.rs) |
 | [OS-18 · Показать карту памяти при загрузке](diagnostics/OS-18_MEM_COMMAND.md) | P0 | OS-16, OS-17 | TODO | — |
 | [OS-19 · Сравнить 128 и 256 МиБ](diagnostics/OS-19_MEM_EXPERIMENT.md) | P0 | OS-18 | TODO | — |
 

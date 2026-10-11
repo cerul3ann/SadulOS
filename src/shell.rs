@@ -63,6 +63,7 @@ enum Output<'a> {
     NewLine,
     Prompt,
     TextLine(&'a str),
+    TickLine(u64),
     ClearScreen,
 }
 
@@ -78,6 +79,7 @@ impl Shell {
             Output::NewLine => crate::println!(),
             Output::Prompt => crate::vga_buffer::prompt(),
             Output::TextLine(text) => crate::println!("{}", text),
+            Output::TickLine(value) => crate::println!("Ticks: {}", value),
             Output::ClearScreen => crate::vga_buffer::clear_screen(),
         });
     }
@@ -97,8 +99,9 @@ impl Shell {
                     emit(Output::NewLine);
                     match command {
                         "" => {}
-                        "help" => emit(Output::TextLine("help echo clear about")),
+                        "help" => emit(Output::TextLine("help echo clear about ticks")),
                         "echo" => emit(Output::TextLine(argument)),
+                        "ticks" => emit(Output::TickLine(crate::interrupts::ticks())),
                         "about" => {
                             emit(Output::TextLine(
                                 "SadulOS | Based on Phil Opp's Writing an OS in Rust",
@@ -132,6 +135,7 @@ mod tests {
         NewLine,
         Prompt,
         TextLine,
+        TickLine(u64),
         ClearScreen,
     }
 
@@ -199,6 +203,11 @@ mod tests {
                         self.column = 0;
                         Event::TextLine
                     }
+                    Output::TickLine(value) => {
+                        self.row.fill(b' ');
+                        self.column = 0;
+                        Event::TickLine(value)
+                    }
                     Output::ClearScreen => {
                         self.row.fill(b' ');
                         self.column = 0;
@@ -209,6 +218,24 @@ mod tests {
                 self.count += 1;
             });
         }
+    }
+
+    #[test_case]
+    fn shell_accepts_ticks_and_restores_prompt() {
+        let mut shell = Shell::new();
+        let mut output = TestOutput::new();
+        output.submit(&mut shell, "ticks");
+        let effects = &output.events[5..output.count];
+        assert!(
+            matches!(
+                effects,
+                [Some(Event::NewLine), Some(Event::TickLine(_)), Some(Event::Prompt)]
+            ),
+            "expected newline, one ticks value and one prompt: {effects:?}"
+        );
+        assert_eq!(shell.line.as_str(), "");
+        assert_eq!(output.column, 4);
+        assert_eq!(&output.row[..4], b"os> ");
     }
 
     #[test_case]
@@ -311,7 +338,7 @@ mod tests {
         let mut shell = Shell::new();
         let mut output = TestOutput::new();
         output.submit(&mut shell, "help");
-        assert_eq!(output.last_response(), b"help echo clear about");
+        assert_eq!(output.last_response(), b"help echo clear about ticks");
         output.submit(&mut shell, "echo  one  two");
         assert_eq!(output.last_response(), b"one  two");
         output.submit(&mut shell, "about");
