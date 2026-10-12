@@ -1,6 +1,7 @@
 use crate::{
     println,
     shell::{BANNER, Shell},
+    stats::MemoryStats,
     vga_buffer,
 };
 use conquer_once::spin::OnceCell;
@@ -71,7 +72,7 @@ impl Stream for ScancodeStream {
 }
 
 /// Reads decoded keyboard input and updates the console outside the IRQ handler.
-pub async fn run_shell() {
+pub async fn run_shell(memory_stats: MemoryStats) {
     let mut scancodes = ScancodeStream::new();
     let mut keyboard = Keyboard::new(
         ScancodeSet1::new(),
@@ -79,7 +80,7 @@ pub async fn run_shell() {
         HandleControl::Ignore,
     );
 
-    let mut shell = Shell::new();
+    let mut shell = Shell::new(memory_stats);
     println!("{}", BANNER);
     vga_buffer::prompt();
 

@@ -17,9 +17,13 @@ entry_point!(kernel_main);
 fn kernel_main(boot_info: &'static BootInfo) -> ! {
     use blog_os::allocator;
     use blog_os::memory::{self, BootInfoFrameAllocator};
+    use blog_os::stats;
     use x86_64::VirtAddr;
 
     blog_os::init();
+
+    let memory_stats = stats::summarize(&boot_info.memory_map)
+        .expect("invalid usable memory map summary from bootloader");
 
     let phys_mem_offset = VirtAddr::new(boot_info.physical_memory_offset);
     let mut mapper = unsafe { memory::init(phys_mem_offset) };
@@ -31,7 +35,7 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
     test_main();
 
     let mut executor = Executor::new();
-    executor.spawn(Task::new(keyboard::run_shell()));
+    executor.spawn(Task::new(keyboard::run_shell(memory_stats)));
     executor.run();
 }
 

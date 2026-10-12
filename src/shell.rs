@@ -1,6 +1,9 @@
+use crate::stats::MemoryStats;
+
 pub(crate) const BANNER: &str = "SadulOS | Type help for commands";
 
 const LINE_CAPACITY: usize = 72;
+const BYTES_PER_MIB: u64 = 1_048_576;
 
 pub(crate) struct Line {
     bytes: [u8; LINE_CAPACITY],
@@ -55,6 +58,7 @@ pub(crate) fn parse(line: &str) -> (&str, &str) {
 
 pub(crate) struct Shell {
     line: Line,
+    memory_stats: MemoryStats,
 }
 
 enum Output<'a> {
@@ -64,12 +68,16 @@ enum Output<'a> {
     Prompt,
     TextLine(&'a str),
     TickLine(u64),
+    MemoryLine { regions: usize, bytes: u64, mib: u64 },
     ClearScreen,
 }
 
 impl Shell {
-    pub(crate) const fn new() -> Self {
-        Self { line: Line::new() }
+    pub(crate) const fn new(memory_stats: MemoryStats) -> Self {
+        Self {
+            line: Line::new(),
+            memory_stats,
+        }
     }
 
     pub(crate) fn on_char(&mut self, character: char) {
@@ -80,6 +88,10 @@ impl Shell {
             Output::Prompt => crate::vga_buffer::prompt(),
             Output::TextLine(text) => crate::println!("{}", text),
             Output::TickLine(value) => crate::println!("Ticks: {}", value),
+            Output::MemoryLine { regions, bytes, mib } => crate::println!(
+                "Usable at boot: {} regions, {} bytes, {} MiB",
+                regions, bytes, mib
+            ),
             Output::ClearScreen => crate::vga_buffer::clear_screen(),
         });
     }
@@ -99,9 +111,14 @@ impl Shell {
                     emit(Output::NewLine);
                     match command {
                         "" => {}
-                        "help" => emit(Output::TextLine("help echo clear about ticks")),
+                        "help" => emit(Output::TextLine("help echo clear about ticks mem")),
                         "echo" => emit(Output::TextLine(argument)),
                         "ticks" => emit(Output::TickLine(crate::interrupts::ticks())),
+                        "mem" => emit(Output::MemoryLine {
+                            regions: self.memory_stats.regions,
+                            bytes: self.memory_stats.bytes,
+                            mib: self.memory_stats.bytes / BYTES_PER_MIB,
+                        }),
                         "about" => {
                             emit(Output::TextLine(
                                 "SadulOS | Based on Phil Opp's Writing an OS in Rust",
@@ -127,6 +144,12 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::{BANNER, Line, Output, Shell, parse};
+    use crate::stats::MemoryStats;
+
+    const TEST_MEMORY: MemoryStats = MemoryStats {
+        regions: 0,
+        bytes: 0,
+    };
 
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     enum Event {
@@ -136,6 +159,7 @@ mod tests {
         Prompt,
         TextLine,
         TickLine(u64),
+        MemoryLine { regions: usize, bytes: u64, mib: u64 },
         ClearScreen,
     }
 
@@ -208,6 +232,11 @@ mod tests {
                         self.column = 0;
                         Event::TickLine(value)
                     }
+                    Output::MemoryLine { regions, bytes, mib } => {
+                        self.row.fill(b' ');
+                        self.column = 0;
+                        Event::MemoryLine { regions, bytes, mib }
+                    }
                     Output::ClearScreen => {
                         self.row.fill(b' ');
                         self.column = 0;
@@ -221,8 +250,58 @@ mod tests {
     }
 
     #[test_case]
+    fn shell_accepts_mem_and_keeps_the_boot_snapshot() {
+        let memory_stats = MemoryStats {
+            regions: 7,
+            bytes: 0x1_0000_1000,
+        };
+        let mut shell = Shell::new(memory_stats);
+        let mut output = TestOutput::new();
+        let wanted = [
+            Some(Event::NewLine),
+            Some(Event::MemoryLine {
+                regions: 7,
+                bytes: 0x1_0000_1000,
+                mib: 4096,
+            }),
+            Some(Event::Prompt),
+        ];
+
+        output.submit(&mut shell, "mem");
+        assert_eq!(&output.events[3..output.count], &wanted);
+        assert_eq!(shell.line.as_str(), "");
+        assert_eq!(output.column, 4);
+        assert_eq!(&output.row[..4], b"os> ");
+
+        output.submit(&mut shell, "echo ok");
+        assert_eq!(output.last_response(), b"ok");
+        let before = output.count;
+        output.submit(&mut shell, "mem");
+        assert_eq!(&output.events[before + 3..output.count], &wanted);
+        assert_eq!(shell.memory_stats, memory_stats);
+    }
+
+    #[test_case]
+    fn shell_mem_rounds_mib_down_at_binary_boundaries() {
+        for (bytes, mib) in [(1_048_575, 0), (1_048_576, 1), (1_048_577, 1)] {
+            let memory_stats = MemoryStats { regions: 1, bytes };
+            let mut shell = Shell::new(memory_stats);
+            let mut output = TestOutput::new();
+            output.submit(&mut shell, "mem");
+            assert_eq!(
+                &output.events[3..output.count],
+                &[
+                    Some(Event::NewLine),
+                    Some(Event::MemoryLine { regions: 1, bytes, mib }),
+                    Some(Event::Prompt),
+                ],
+            );
+        }
+    }
+
+    #[test_case]
     fn shell_accepts_ticks_and_restores_prompt() {
-        let mut shell = Shell::new();
+        let mut shell = Shell::new(TEST_MEMORY);
         let mut output = TestOutput::new();
         output.submit(&mut shell, "ticks");
         let effects = &output.events[5..output.count];
@@ -240,7 +319,7 @@ mod tests {
 
     #[test_case]
     fn shell_backspace_only_erases_accepted_characters() {
-        let mut shell = Shell::new();
+        let mut shell = Shell::new(TEST_MEMORY);
         let mut output = TestOutput::new();
         output.type_char(&mut shell, '\x08');
         output.type_char(&mut shell, '\x08');
@@ -276,7 +355,7 @@ mod tests {
 
     #[test_case]
     fn shell_enter_resets_the_line_and_prompts_once_per_enter() {
-        let mut shell = Shell::new();
+        let mut shell = Shell::new(TEST_MEMORY);
         let mut output = TestOutput::new();
         output.type_char(&mut shell, 'A');
         output.type_char(&mut shell, '\r');
@@ -305,7 +384,7 @@ mod tests {
 
     #[test_case]
     fn shell_rejections_do_not_change_the_line_or_output() {
-        let mut shell = Shell::new();
+        let mut shell = Shell::new(TEST_MEMORY);
         let mut output = TestOutput::new();
         let expected: &[u8; 72] =
             b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789abcdefghXY";
@@ -335,10 +414,10 @@ mod tests {
 
     #[test_case]
     fn shell_commands_report_only_supported_commands_and_preserve_arguments() {
-        let mut shell = Shell::new();
+        let mut shell = Shell::new(TEST_MEMORY);
         let mut output = TestOutput::new();
         output.submit(&mut shell, "help");
-        assert_eq!(output.last_response(), b"help echo clear about ticks");
+        assert_eq!(output.last_response(), b"help echo clear about ticks mem");
         output.submit(&mut shell, "echo  one  two");
         assert_eq!(output.last_response(), b"one  two");
         output.submit(&mut shell, "about");
@@ -349,7 +428,7 @@ mod tests {
 
     #[test_case]
     fn shell_clear_requests_a_clean_screen_then_one_prompt() {
-        let mut shell = Shell::new();
+        let mut shell = Shell::new(TEST_MEMORY);
         let mut output = TestOutput::new();
         output.submit(&mut shell, "clear");
         assert_eq!(
@@ -364,7 +443,7 @@ mod tests {
 
     #[test_case]
     fn shell_blank_input_is_silent_and_unknown_commands_do_not_block_echo() {
-        let mut shell = Shell::new();
+        let mut shell = Shell::new(TEST_MEMORY);
         let mut output = TestOutput::new();
         output.submit(&mut shell, "");
         output.submit(&mut shell, "   ");
