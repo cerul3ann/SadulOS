@@ -56,9 +56,44 @@ pub(crate) fn parse(line: &str) -> (&str, &str) {
     }
 }
 
+const HISTORY_CAPACITY: usize = 8;
+
+struct History {
+    entries: [Line; HISTORY_CAPACITY],
+    next: usize,
+    len: usize,
+}
+
+impl History {
+    const fn new() -> Self {
+        Self {
+            entries: [const { Line::new() }; HISTORY_CAPACITY],
+            next: 0,
+            len: 0,
+        }
+    }
+
+    fn record(&mut self, line: &Line) {
+        // Trimming an input Line cannot introduce non-ASCII bytes or exceed its capacity.
+        let input = line.as_str().trim_matches(' ').as_bytes();
+        let entry = &mut self.entries[self.next];
+        entry.bytes[..input.len()].copy_from_slice(input);
+        entry.len = input.len();
+
+        self.next = (self.next + 1) % HISTORY_CAPACITY;
+        self.len = (self.len + 1).min(HISTORY_CAPACITY);
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &str> {
+        let oldest = (self.next + HISTORY_CAPACITY - self.len) % HISTORY_CAPACITY;
+        (0..self.len).map(move |offset| self.entries[(oldest + offset) % HISTORY_CAPACITY].as_str())
+    }
+}
+
 pub(crate) struct Shell {
     line: Line,
     memory_stats: MemoryStats,
+    history: History,
 }
 
 enum Output<'a> {
@@ -77,6 +112,7 @@ impl Shell {
         Self {
             line: Line::new(),
             memory_stats,
+            history: History::new(),
         }
     }
 
@@ -105,13 +141,21 @@ impl Shell {
             }
             '\r' | '\n' => {
                 let (command, argument) = parse(self.line.as_str());
+                if !command.is_empty() && command != "history" {
+                    self.history.record(&self.line);
+                }
                 if command == "clear" {
                     emit(Output::ClearScreen);
                 } else {
                     emit(Output::NewLine);
                     match command {
                         "" => {}
-                        "help" => emit(Output::TextLine("help echo clear about ticks mem")),
+                        "help" => emit(Output::TextLine("help echo clear about ticks mem history")),
+                        "history" => {
+                            for entry in self.history.iter() {
+                                emit(Output::TextLine(entry));
+                            }
+                        }
                         "echo" => emit(Output::TextLine(argument)),
                         "ticks" => emit(Output::TickLine(crate::interrupts::ticks())),
                         "mem" => emit(Output::MemoryLine {
@@ -247,6 +291,100 @@ mod tests {
                 self.count += 1;
             });
         }
+    }
+
+    fn submit_without_capture(shell: &mut Shell, command: &str) {
+        for character in command.chars().chain(core::iter::once('\n')) {
+            shell.handle_char(character, |_| {});
+        }
+    }
+
+    fn assert_history(shell: &mut Shell, request: &str, expected: &[&str]) {
+        for character in request.chars() {
+            shell.handle_char(character, |_| {});
+        }
+
+        let mut rows = expected.iter().copied();
+        let mut stage = 0;
+        shell.handle_char('\n', |output| match output {
+            Output::NewLine => {
+                assert_eq!(stage, 0);
+                stage = 1;
+            }
+            Output::TextLine(line) => {
+                assert_eq!(stage, 1);
+                assert_eq!(Some(line), rows.next());
+            }
+            Output::Prompt => {
+                assert_eq!(stage, 1);
+                stage = 2;
+            }
+            _ => panic!("unexpected history output"),
+        });
+        assert_eq!(stage, 2);
+        assert!(rows.next().is_none());
+        assert_eq!(shell.line.as_str(), "");
+    }
+
+    #[test_case]
+    fn history_caps_nine_commands_to_the_latest_eight() {
+        let mut shell = Shell::new(TEST_MEMORY);
+        let commands = [
+            "echo h01", "echo h02", "echo h03", "echo h04", "echo h05",
+            "echo h06", "echo h07", "echo h08", "echo h09",
+        ];
+        for command in commands {
+            submit_without_capture(&mut shell, command);
+        }
+        assert_history(&mut shell, "history", &commands[1..]);
+        assert_history(&mut shell, "history", &commands[1..]);
+    }
+
+    #[test_case]
+    fn history_keeps_order_from_empty_to_multiple_wraps() {
+        let mut shell = Shell::new(TEST_MEMORY);
+        let commands = [
+            "echo a", "echo b", "echo c", "echo d", "echo e", "echo f", "echo g",
+            "echo h", "echo i", "echo j", "echo k", "echo l", "echo m", "echo n",
+            "echo o", "echo p", "echo q", "echo r", "echo s", "echo t", "echo u",
+            "echo v", "echo w", "echo x", "echo y", "echo z",
+        ];
+        assert_history(&mut shell, "history", &[]);
+        for (index, &command) in commands.iter().enumerate() {
+            submit_without_capture(&mut shell, command);
+            let count = index + 1;
+            if matches!(count, 1 | 8 | 26) {
+                assert_history(&mut shell, "history", &commands[count.saturating_sub(8)..count]);
+            }
+        }
+    }
+
+    #[test_case]
+    fn history_overwrites_a_full_length_entry_without_showing_stale_bytes() {
+        let mut shell = Shell::new(TEST_MEMORY);
+        let long = "abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz0123456789";
+        assert_eq!(long.len(), 72);
+        submit_without_capture(&mut shell, long);
+        assert_history(&mut shell, "history", &[long]);
+
+        let newest = ["a", "b", "c", "d", "e", "f", "g", "z"];
+        for command in newest {
+            submit_without_capture(&mut shell, command);
+        }
+        assert_history(&mut shell, "history", &newest);
+    }
+
+    #[test_case]
+    fn history_preserves_command_text_and_skips_blank_and_history_queries() {
+        let mut shell = Shell::new(TEST_MEMORY);
+        for command in ["  EcHo  One  TWO  ", "echo  ok", "echo  ok", "clear", "", "   "] {
+            submit_without_capture(&mut shell, command);
+        }
+        let expected = ["EcHo  One  TWO", "echo  ok", "echo  ok", "clear"];
+        assert_history(&mut shell, "history", &expected);
+        assert_history(&mut shell, "  history  ", &expected);
+        assert_history(&mut shell, "history ignored", &expected);
+        assert_history(&mut shell, "history", &expected);
     }
 
     #[test_case]
@@ -417,7 +555,7 @@ mod tests {
         let mut shell = Shell::new(TEST_MEMORY);
         let mut output = TestOutput::new();
         output.submit(&mut shell, "help");
-        assert_eq!(output.last_response(), b"help echo clear about ticks mem");
+        assert_eq!(output.last_response(), b"help echo clear about ticks mem history");
         output.submit(&mut shell, "echo  one  two");
         assert_eq!(output.last_response(), b"one  two");
         output.submit(&mut shell, "about");
