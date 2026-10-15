@@ -57,7 +57,7 @@
 | Карточка | Приоритет | Зависит от | Статус | Результат |
 |---|---|---|---|---|
 | [OS-20 · Добавить историю последних восьми команд](console/OS-20_HISTORY.md) | P1 | OS-19 | DONE | [История команд](../../src/shell.rs) |
-| [OS-21 · Проверить итоговую версию](validation/OS-21_REGRESSION.md) | P0 | OS-19 | TODO | — |
+| [OS-21 · Проверить итоговую версию](validation/OS-21_REGRESSION.md) | P0 | OS-19 | DONE | [Регрессия](KERNEL_QUALITY_GATE.md#2-проверки) |
 | [OS-22 · Зафиксировать демонстрационный образ](validation/OS-22_IMAGE.md) | P0 | OS-21 | TODO | — |
 | [OS-23 · Проверить запуск без пересборки](validation/OS-23_OFFLINE.md) | P0 | OS-22 | TODO | — |
 | [OS-24 · Описать сборку и результаты](release/OS-24_REPORT.md) | P0 | OS-23 | TODO | — |
