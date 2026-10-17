@@ -59,7 +59,7 @@
 | [OS-20 · Добавить историю последних восьми команд](console/OS-20_HISTORY.md) | P1 | OS-19 | DONE | [История команд](../../src/shell.rs) |
 | [OS-21 · Проверить итоговую версию](validation/OS-21_REGRESSION.md) | P0 | OS-19 | DONE | [Регрессия](KERNEL_QUALITY_GATE.md#2-проверки) |
 | [OS-22 · Зафиксировать демонстрационный образ](validation/OS-22_IMAGE.md) | P0 | OS-21 | DONE | [Проверка образа](KERNEL_QUALITY_GATE.md#3-сборка-и-сохранение-образа) |
-| [OS-23 · Проверить запуск без пересборки](validation/OS-23_OFFLINE.md) | P0 | OS-22 | TODO | — |
+| [OS-23 · Проверить запуск без пересборки](validation/OS-23_OFFLINE.md) | P0 | OS-22 | DONE | [Запуск](KERNEL_QUALITY_GATE.md#4-эксперимент) |
 | [OS-24 · Описать сборку и результаты](release/OS-24_REPORT.md) | P0 | OS-23 | TODO | — |
 | [OS-25 · Провести две репетиции защиты](release/OS-25_REHEARSAL.md) | P0 | OS-24 | TODO | — |
 | [OS-26 · Проверить комплект сдачи](release/OS-26_DELIVERY.md) | P0 | OS-25 | TODO | — |
