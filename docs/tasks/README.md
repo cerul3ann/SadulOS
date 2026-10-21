@@ -2,7 +2,7 @@
 
 [Проект](../../README.md) · [Порядок работы](IMPLEMENTATION_GUIDE.md) · [Контрольные точки](EXECUTION_SCHEME.md) · [Проверки в QEMU](KERNEL_QUALITY_GATE.md)
 
-[Устройство ядра](KERNEL_BASELINE.md) · [Интерфейсы](CONTRACT_WORKFLOW.md) · [Выпуск](RELEASE_ROADMAP.md)
+[Устройство ядра](KERNEL_BASELINE.md) · [Интерфейсы](CONTRACT_WORKFLOW.md) · [Выпуск](RELEASE_ROADMAP.md) · [Рабочий стол OS-27–34](desktop/README.md)
 
 25 обязательных задач (P0) и одна дополнительная (P1). У каждой карточки есть входные условия, границы работы и наблюдаемый результат. Статус меняется только здесь. Ссылку на коммит или протокол добавляйте в последнюю колонку.
 
