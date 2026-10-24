@@ -1,5 +1,6 @@
 //! Desktop navigation and its VGA menu. Input decoding stays outside this module.
-use crate::vga_buffer::{with_frame, Color, ColorCode};
+use crate::calculator::Calculator;
+use crate::vga_buffer::{with_frame, Color, ColorCode, Frame};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
@@ -26,11 +27,37 @@ const APPS: [(Screen, &str); 3] = [
 pub struct Desktop {
     screen: Screen,
     choice: usize,
+    calculator: Calculator,
+}
+
+fn draw_base(f: &mut Frame<'_>) -> (ColorCode, ColorCode, ColorCode) {
+    let ground = ColorCode::new(Color::LightGray, Color::Blue);
+    let face = ColorCode::new(Color::Black, Color::LightGray);
+    let cyan = ColorCode::new(Color::Black, Color::Cyan);
+    let shadow = ColorCode::new(Color::Black, Color::Black);
+    f.fill(0, 0, 80, 25, b' ', ground);
+    f.fill(0, 0, 80, 1, b' ', face);
+    f.text(1, 0, "SadulOS", face);
+    f.text(70, 0, "VGA 80x25", face);
+    f.fill(0, 24, 80, 1, b' ', cyan);
+    (face, cyan, shadow)
+}
+
+// Decimal rendering without allocation; the longest u64 uses exactly 20 digits.
+fn decimal(mut value: u64, buf: &mut [u8; 20]) -> &str {
+    let mut start = buf.len();
+    loop {
+        start -= 1;
+        buf[start] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 { break; }
+    }
+    core::str::from_utf8(&buf[start..]).expect("decimal ASCII")
 }
 
 impl Desktop {
     pub fn new() -> Self {
-        Self { screen: Screen::Menu, choice: 0 }
+        Self { screen: Screen::Menu, choice: 0, calculator: Calculator::new() }
     }
 
     pub fn screen(&self) -> Screen {
@@ -50,23 +77,50 @@ impl Desktop {
             (Screen::Menu, MenuKey::Down) => self.choice = (self.choice + 1) % APPS.len(),
             (Screen::Menu, MenuKey::Enter) => self.screen = self.selected(),
             (Screen::Menu, MenuKey::Escape) => return false,
+            (Screen::Calculator, MenuKey::Escape) => {
+                self.calculator = Calculator::new();
+                self.screen = Screen::Menu;
+            }
             (_, MenuKey::Escape) => self.screen = Screen::Menu,
             _ => return false,
         }
         true
     }
 
-    pub fn render_menu(&self) {
-        let ground = ColorCode::new(Color::LightGray, Color::Blue);
-        let face = ColorCode::new(Color::Black, Color::LightGray);
-        let cyan = ColorCode::new(Color::Black, Color::Cyan);
-        let shadow = ColorCode::new(Color::Black, Color::Black);
+    pub fn calculator_mut(&mut self) -> &mut Calculator {
+        &mut self.calculator
+    }
+
+    pub fn render_calculator(&self) {
         with_frame(|f| {
-            f.fill(0, 0, 80, 25, b' ', ground);
-            f.fill(0, 0, 80, 1, b' ', face);
-            f.text(1, 0, "SadulOS", face);
-            f.text(70, 0, "VGA 80x25", face);
-            f.fill(0, 24, 80, 1, b' ', cyan);
+            let (face, cyan, shadow) = draw_base(f);
+            f.window(16, 6, 48, 13, face, shadow);
+            f.text(34, 6, " Calculator ", face);
+            f.text(20, 9, "Expression:", face);
+            f.fill(20, 10, 25, 1, b' ', cyan);
+            let input = self.calculator.input();
+            f.text(20, 10, input, cyan);
+            f.cell(20 + input.len(), 10, b'_', cyan);
+            match self.calculator.answer() {
+                Some(Ok(value)) => {
+                    let mut buf = [0; 20];
+                    f.text(20, 13, "Result:", face);
+                    let x = if value < 0 { f.cell(28, 13, b'-', face); 29 } else { 28 };
+                    f.text(x, 13, decimal(u64::from(value.unsigned_abs()), &mut buf), face);
+                }
+                Some(Err(error)) => {
+                    f.text(20, 13, "Error:", face);
+                    f.text(27, 13, error.message(), face);
+                }
+                None => f.text(20, 13, "Result:", face),
+            }
+            f.text(1, 24, "0-9  + - * /   Backspace  Erase   Enter  Calculate   Esc  Menu", cyan);
+        });
+    }
+
+    pub fn render_menu(&self) {
+        with_frame(|f| {
+            let (face, cyan, shadow) = draw_base(f);
             f.text(1, 24, "Up/Down  Select", cyan);
             f.text(28, 24, "Enter  Open", cyan);
             f.text(59, 24, "Esc  Menu", cyan);
@@ -116,6 +170,72 @@ mod tests {
             d.navigate(MenuKey::Down);
         }
         assert_eq!(d.selected(), Screen::Terminal);
+    }
+
+    // The test runner has no heap. Snapshot assertions read the physical text
+    // buffer synchronously, with IRQs excluded from render through the last read.
+    fn inspect_calculator(d: &Desktop, check: impl FnOnce()) {
+        x86_64::instructions::interrupts::without_interrupts(|| {
+            d.render_calculator();
+            let _guard = crate::vga_buffer::WRITER.lock();
+            check();
+        });
+    }
+
+    fn assert_vga(x: usize, y: usize, bytes: &[u8], attr: u8) {
+        assert!(y < 25 && x + bytes.len() <= 80);
+        for (i, &byte) in bytes.iter().enumerate() {
+            let addr = (0xb8000 + 2 * (y * 80 + x + i)) as *const u16;
+            // Each VGA word contains an ASCII byte and its colour attribute.
+            let actual = unsafe { core::ptr::read_volatile(addr) };
+            assert_eq!(actual, u16::from_le_bytes([byte, attr]), "cell ({},{})", x + i, y);
+        }
+    }
+
+    #[test_case]
+    fn calculator_window_edits_clears_and_reopens_in_guest_vga() {
+        let mut d = Desktop::new();
+        d.navigate(MenuKey::Down);
+        d.navigate(MenuKey::Enter);
+        assert_eq!(d.screen(), Screen::Calculator);
+        assert!(!d.calculator_mut().backspace());
+        inspect_calculator(&d, || {
+            assert_vga(16, 6, b"+-", 0x70);
+            assert_vga(34, 6, b" Calculator ", 0x70);
+            assert_vga(62, 6, b"-+", 0x70);
+            assert_vga(16, 18, b"+-", 0x70);
+            assert_vga(62, 18, b"-+", 0x70);
+            assert_vga(64, 18, b" ", 0);
+            assert_vga(17, 19, &[b' '; 48], 0);
+            assert_vga(20, 10, b"_ ", 0x30);
+            assert_vga(1, 24, b"0-9  + - * /   Backspace  Erase   Enter  Calculate   Esc  Menu", 0x30);
+        });
+        for _ in 0..24 { d.calculator_mut().push(b'9'); }
+        assert!(!d.calculator_mut().push(b'8'));
+        inspect_calculator(&d, || {
+            assert_vga(20, 10, &[b'9'; 24], 0x30);
+            assert_vga(44, 10, b"_", 0x30);
+            assert_vga(45, 10, b" ", 0x70);
+        });
+        d.calculator_mut().enter();
+        inspect_calculator(&d, || assert_vga(20, 13, b"Error: Expected number, operator, number", 0x70));
+        for byte in b"3-8" { d.calculator_mut().push(*byte); }
+        d.calculator_mut().enter();
+        inspect_calculator(&d, || {
+            assert_vga(20, 10, b"3-8_", 0x30);
+            assert_vga(24, 10, &[b' '; 21], 0x30);
+            assert_vga(20, 13, b"Result: -5", 0x70);
+            assert_vga(30, 13, &[b' '; 30], 0x70);
+        });
+        d.navigate(MenuKey::Escape);
+        assert_eq!(d.selected(), Screen::Calculator);
+        assert_eq!(d.screen(), Screen::Menu);
+        d.navigate(MenuKey::Enter);
+        inspect_calculator(&d, || {
+            assert_vga(20, 10, b"_", 0x30);
+            assert_vga(21, 10, &[b' '; 24], 0x30);
+            assert_vga(20, 13, b"Result:    ", 0x70);
+        });
     }
 
     fn overlay(row: &mut [u8; 80], x: usize, s: &[u8]) {

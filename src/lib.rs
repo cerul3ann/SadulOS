@@ -9,6 +9,8 @@ extern crate alloc;
 use core::panic::PanicInfo;
 
 pub mod allocator;
+pub mod calculator;
+
 pub mod desktop;
 
 pub mod gdt;
