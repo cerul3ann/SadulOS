@@ -1,5 +1,6 @@
 //! Desktop navigation and its VGA menu. Input decoding stays outside this module.
 use crate::calculator::Calculator;
+use crate::stats::MemoryStats;
 use crate::vga_buffer::{with_frame, Color, ColorCode, Frame};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +29,8 @@ pub struct Desktop {
     screen: Screen,
     choice: usize,
     calculator: Calculator,
+    memory: MemoryStats,
+    sample_ticks: u64,
 }
 
 fn draw_base(f: &mut Frame<'_>) -> (ColorCode, ColorCode, ColorCode) {
@@ -43,21 +46,30 @@ fn draw_base(f: &mut Frame<'_>) -> (ColorCode, ColorCode, ColorCode) {
     (face, cyan, shadow)
 }
 
-// Decimal rendering without allocation; the longest u64 uses exactly 20 digits.
-fn decimal(mut value: u64, buf: &mut [u8; 20]) -> &str {
-    let mut start = buf.len();
-    loop {
-        start -= 1;
-        buf[start] = b'0' + (value % 10) as u8;
-        value /= 10;
-        if value == 0 { break; }
+// Stream the formatted ASCII fields straight into the current frame. No heap,
+// second writer lock, terminal print, or change to the terminal cursor.
+fn field(f: &mut Frame<'_>, x: usize, y: usize, color: ColorCode, args: core::fmt::Arguments<'_>) {
+    use core::fmt::{self, Write};
+    struct Field<'a, 'b> {
+        frame: &'a mut Frame<'b>,
+        x: usize,
+        y: usize,
+        color: ColorCode,
     }
-    core::str::from_utf8(&buf[start..]).expect("decimal ASCII")
+    impl Write for Field<'_, '_> {
+        fn write_str(&mut self, s: &str) -> fmt::Result {
+            self.frame.text(self.x, self.y, s, self.color);
+            self.x = self.x.saturating_add(s.len());
+            Ok(())
+        }
+    }
+    let mut out = Field { frame: f, x, y, color };
+    out.write_fmt(args).expect("infallible VGA field");
 }
 
 impl Desktop {
-    pub fn new() -> Self {
-        Self { screen: Screen::Menu, choice: 0, calculator: Calculator::new() }
+    pub fn new(memory: MemoryStats) -> Self {
+        Self { screen: Screen::Menu, choice: 0, calculator: Calculator::new(), memory, sample_ticks: 0 }
     }
 
     pub fn screen(&self) -> Screen {
@@ -75,7 +87,10 @@ impl Desktop {
                 self.choice = (self.choice + APPS.len() - 1) % APPS.len();
             }
             (Screen::Menu, MenuKey::Down) => self.choice = (self.choice + 1) % APPS.len(),
-            (Screen::Menu, MenuKey::Enter) => self.screen = self.selected(),
+            (Screen::Menu, MenuKey::Enter) => {
+                self.screen = self.selected();
+                if self.screen == Screen::SystemInfo { self.sample_ticks = crate::interrupts::ticks(); }
+            }
             (Screen::Menu, MenuKey::Escape) => return false,
             (Screen::Calculator, MenuKey::Escape) => {
                 self.calculator = Calculator::new();
@@ -102,12 +117,7 @@ impl Desktop {
             f.text(20, 10, input, cyan);
             f.cell(20 + input.len(), 10, b'_', cyan);
             match self.calculator.answer() {
-                Some(Ok(value)) => {
-                    let mut buf = [0; 20];
-                    f.text(20, 13, "Result:", face);
-                    let x = if value < 0 { f.cell(28, 13, b'-', face); 29 } else { 28 };
-                    f.text(x, 13, decimal(u64::from(value.unsigned_abs()), &mut buf), face);
-                }
+                Some(Ok(value)) => field(f, 20, 13, face, format_args!("Result: {}", value)),
                 Some(Err(error)) => {
                     f.text(20, 13, "Error:", face);
                     f.text(27, 13, error.message(), face);
@@ -115,6 +125,33 @@ impl Desktop {
                 None => f.text(20, 13, "Result:", face),
             }
             f.text(1, 24, "0-9  + - * /   Backspace  Erase   Enter  Calculate   Esc  Menu", cyan);
+        });
+    }
+
+    /// Only the active System Info window reacts to a refresh request.
+    pub fn refresh_info(&mut self, key: char) -> bool {
+        if self.screen == Screen::SystemInfo && matches!(key, 'r' | 'R') {
+            self.sample_ticks = crate::interrupts::ticks();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn render_system_info(&self) {
+        if self.screen != Screen::SystemInfo { return; }
+        with_frame(|f| {
+            let (face, cyan, shadow) = draw_base(f);
+            f.window(16, 6, 48, 13, face, shadow);
+            f.text(33, 6, " System Info ", face);
+            f.text(20, 8, "OS: SadulOS", face);
+            f.text(20, 9, "Architecture: x86_64", face);
+            f.text(20, 10, "Display: VGA 80x25", face);
+            field(f, 20, 12, face, format_args!("Usable at boot: {} MiB", self.memory.bytes / 1_048_576));
+            field(f, 20, 14, face, format_args!("Regions: {}", self.memory.regions));
+            field(f, 20, 16, face, format_args!("Ticks: {}", self.sample_ticks));
+            f.text(1, 24, "R  Refresh", cyan);
+            f.text(28, 24, "Esc  Menu", cyan);
         });
     }
 
@@ -148,7 +185,7 @@ mod tests {
 
     #[test_case]
     fn menu_cycles_and_keeps_selection_after_every_app() {
-        let mut d = Desktop::new();
+        let mut d = Desktop::new(MemoryStats { regions: 0, bytes: 0 });
         assert_eq!(d.screen(), Screen::Menu);
         assert_eq!(d.selected(), Screen::Terminal);
         assert!(!d.navigate(MenuKey::Escape));
@@ -194,7 +231,7 @@ mod tests {
 
     #[test_case]
     fn calculator_window_edits_clears_and_reopens_in_guest_vga() {
-        let mut d = Desktop::new();
+        let mut d = Desktop::new(MemoryStats { regions: 0, bytes: 0 });
         d.navigate(MenuKey::Down);
         d.navigate(MenuKey::Enter);
         assert_eq!(d.screen(), Screen::Calculator);
@@ -238,13 +275,93 @@ mod tests {
         });
     }
 
+    #[test_case]
+    fn info_samples_real_timer_only_on_entry_and_refresh() {
+        fn next_tick() {
+            let start = crate::interrupts::ticks();
+            while crate::interrupts::ticks() == start { x86_64::instructions::hlt(); }
+        }
+        let mut d = Desktop::new(MemoryStats { regions: 2, bytes: 126431232 });
+        assert!(!d.refresh_info('R'));
+        d.navigate(MenuKey::Up);
+        let before = crate::interrupts::ticks();
+        d.navigate(MenuKey::Enter);
+        assert!(d.sample_ticks >= before && d.sample_ticks <= crate::interrupts::ticks());
+        let first = d.sample_ticks;
+        next_tick();
+        assert!(!d.refresh_info('x'));
+        assert_eq!(d.sample_ticks, first);
+        for key in ['r', 'R'].iter() {
+            let old = d.sample_ticks;
+            next_tick();
+            assert!(d.refresh_info(*key));
+            assert!(d.sample_ticks > old);
+        }
+        d.navigate(MenuKey::Escape);
+        let last = d.sample_ticks;
+        next_tick();
+        assert!(!d.refresh_info('r'));
+        d.navigate(MenuKey::Enter);
+        assert!(d.sample_ticks > last);
+    }
+
+    #[test_case]
+    fn info_displays_boot_mib_and_replaces_long_fields_without_scrolling() {
+        fn check(d: &Desktop, verify: impl FnOnce()) {
+            x86_64::instructions::interrupts::without_interrupts(|| {
+                d.render_system_info();
+                let _guard = crate::vga_buffer::WRITER.lock();
+                verify();
+            });
+        }
+        let mut d = Desktop::new(MemoryStats { regions: usize::MAX, bytes: u64::MAX });
+        d.navigate(MenuKey::Up);
+        d.navigate(MenuKey::Enter);
+        // Controlled snapshots for exact formatting; real ticks are tested separately.
+        d.sample_ticks = u64::MAX;
+        check(&d, || {
+            assert_vga(16, 6, b"+-", 0x70);
+            assert_vga(33, 6, b" System Info ", 0x70);
+            assert_vga(62, 18, b"-+", 0x70);
+            assert_vga(17, 19, &[b' '; 48], 0);
+            assert_vga(20, 8, b"OS: SadulOS", 0x70);
+            assert_vga(20, 9, b"Architecture: x86_64", 0x70);
+            assert_vga(20, 10, b"Display: VGA 80x25", 0x70);
+            assert_vga(20, 12, b"Usable at boot: 17592186044415 MiB", 0x70);
+            assert_vga(20, 14, b"Regions: 18446744073709551615", 0x70);
+            assert_vga(20, 16, b"Ticks: 18446744073709551615", 0x70);
+            assert_vga(1, 24, b"R  Refresh", 0x30);
+            assert_vga(28, 24, b"Esc  Menu", 0x30);
+        });
+        d.memory = MemoryStats { regions: 2, bytes: 1048575 };
+        d.sample_ticks = 7;
+        check(&d, || {
+            assert_vga(20, 12, b"Usable at boot: 0 MiB             ", 0x70);
+            assert_vga(20, 14, b"Regions: 2                   ", 0x70);
+            assert_vga(20, 16, b"Ticks: 7                   ", 0x70);
+        });
+        d.memory.bytes += 1;
+        check(&d, || assert_vga(20, 12, b"Usable at boot: 1 MiB ", 0x70));
+        x86_64::instructions::interrupts::without_interrupts(|| {
+            crate::vga_buffer::clear_screen();
+            crate::print!("abc");
+            d.refresh_info('r');
+            d.render_system_info();
+            crate::print!("X");
+            let _guard = crate::vga_buffer::WRITER.lock();
+            assert_vga(1, 0, b"SadulOS", 0x70);
+            let addr = (0xb8000 + 2 * (24 * 80 + 3)) as *const u8;
+            assert_eq!(unsafe { core::ptr::read_volatile(addr) }, b'X');
+        });
+    }
+
     fn overlay(row: &mut [u8; 80], x: usize, s: &[u8]) {
         row[x..x + s.len()].copy_from_slice(s);
     }
 
     #[test_case]
     fn menu_draws_all_three_choices_in_guest_vga() {
-        let mut d = Desktop::new();
+        let mut d = Desktop::new(MemoryStats { regions: 0, bytes: 0 });
         for selected in 0..3 {
             x86_64::instructions::interrupts::without_interrupts(|| {
                 d.render_menu();
