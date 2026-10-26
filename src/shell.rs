@@ -116,6 +116,11 @@ impl Shell {
         }
     }
 
+    /// Discard an unfinished line without touching submitted command history.
+    pub(crate) fn cancel_input(&mut self) {
+        self.line.clear();
+    }
+
     pub(crate) fn on_char(&mut self, character: char) {
         self.handle_char(character, |output| match output {
             Output::Echo(byte) => crate::print!("{}", char::from(byte)),

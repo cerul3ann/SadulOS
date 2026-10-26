@@ -1,5 +1,6 @@
 use crate::{
     println,
+    desktop::{Desktop, MenuKey, Screen},
     shell::{BANNER, Shell},
     stats::MemoryStats,
     vga_buffer,
@@ -71,8 +72,114 @@ impl Stream for ScancodeStream {
     }
 }
 
-/// Reads decoded keyboard input and updates the console outside the IRQ handler.
-pub async fn run_shell(memory_stats: MemoryStats) {
+/// Route by the screen that received the event; never redispatch an opening key.
+fn route(key: DecodedKey, desktop: &mut Desktop, shell: &mut Shell) {
+    use pc_keyboard::{DecodedKey::{RawKey, Unicode}, KeyCode};
+    if matches!(key, Unicode('\x1b') | RawKey(KeyCode::Escape)) {
+        if desktop.screen() == Screen::Terminal { shell.cancel_input(); }
+        if desktop.navigate(MenuKey::Escape) { desktop.render_menu(); }
+        return;
+    }
+    match desktop.screen() {
+        Screen::Menu => {
+            let action = match key {
+                RawKey(KeyCode::ArrowUp) => MenuKey::Up,
+                RawKey(KeyCode::ArrowDown) => MenuKey::Down,
+                Unicode('\n' | '\r') => MenuKey::Enter,
+                _ => return,
+            };
+            desktop.navigate(action);
+            match desktop.screen() {
+                Screen::Menu => desktop.render_menu(),
+                Screen::Calculator => desktop.render_calculator(),
+                Screen::SystemInfo => desktop.render_system_info(),
+                Screen::Terminal => {
+                    // Frame drawing never changes the ordinary writer's color.
+                    vga_buffer::clear_screen();
+                    println!("{}", BANNER);
+                    vga_buffer::prompt();
+                }
+            }
+        }
+        Screen::Terminal => {
+            if let Unicode(ch) = key { shell.on_char(ch); }
+        }
+        Screen::Calculator => {
+            let calculator = desktop.calculator_mut();
+            let changed = match key {
+                Unicode('\r' | '\n') => { calculator.enter(); true }
+                Unicode('\x08') => calculator.backspace(),
+                Unicode(ch) if ch.is_ascii() => calculator.push(ch as u8),
+                _ => false,
+            };
+            if changed { desktop.render_calculator(); }
+        }
+        Screen::SystemInfo => {
+            if let Unicode(ch) = key {
+                if desktop.refresh_info(ch) { desktop.render_system_info(); }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pc_keyboard::KeyCode;
+
+    #[test_case]
+    fn set1_decodes_arrows_escape_enter_backspace_and_shift_r() {
+        let mut kb = Keyboard::new(ScancodeSet1::new(), layouts::Us104Key, HandleControl::Ignore);
+        let expected = [
+            DecodedKey::RawKey(KeyCode::ArrowUp), DecodedKey::RawKey(KeyCode::ArrowDown),
+            DecodedKey::Unicode('\x1b'), DecodedKey::Unicode('\n'),
+            DecodedKey::Unicode('\x08'), DecodedKey::Unicode('R'),
+        ];
+        let bytes = [0xe0,0x48,0xe0,0xc8,0xe0,0x50,0xe0,0xd0,0x01,0x81,
+                     0x1c,0x9c,0x0e,0x8e,0x2a,0x13,0x93,0xaa];
+        let mut seen = 0;
+        for byte in bytes.iter() {
+            if let Some(event) = kb.add_byte(*byte).unwrap() {
+                if let Some(key) = kb.process_keyevent(event) {
+                    if key == DecodedKey::RawKey(KeyCode::LShift) { continue; }
+                    assert_eq!(key, expected[seen]);
+                    seen += 1;
+                }
+            }
+        }
+        assert_eq!(seen, expected.len());
+    }
+
+    #[test_case]
+    fn one_key_goes_to_one_screen_and_both_escape_forms_return() {
+        use DecodedKey::{RawKey, Unicode};
+        let memory = MemoryStats { regions: 2, bytes: 3_145_728 };
+        let mut d = Desktop::new(memory);
+        let mut shell = Shell::new(memory);
+        route(RawKey(KeyCode::ArrowDown), &mut d, &mut shell);
+        route(Unicode('\n'), &mut d, &mut shell);
+        assert_eq!(d.screen(), Screen::Calculator);
+        assert_eq!(d.calculator_mut().answer(), None);
+        route(Unicode('7'), &mut d, &mut shell);
+        route(RawKey(KeyCode::ArrowUp), &mut d, &mut shell);
+        assert_eq!(d.calculator_mut().input(), "7");
+        route(Unicode('\x08'), &mut d, &mut shell);
+        assert_eq!(d.calculator_mut().input(), "");
+        route(RawKey(KeyCode::Escape), &mut d, &mut shell);
+        assert_eq!(d.screen(), Screen::Menu);
+        assert_eq!(d.selected(), Screen::Calculator);
+        route(RawKey(KeyCode::ArrowUp), &mut d, &mut shell);
+        route(Unicode('\r'), &mut d, &mut shell);
+        assert_eq!(d.screen(), Screen::Terminal);
+        route(Unicode('x'), &mut d, &mut shell);
+        route(Unicode('\x1b'), &mut d, &mut shell);
+        assert_eq!(d.screen(), Screen::Menu);
+        assert_eq!(d.selected(), Screen::Terminal);
+    }
+}
+
+/// One input task owns the decoder and both persistent states outside IRQ context.
+pub async fn run_desktop(memory_stats: MemoryStats) {
     let mut scancodes = ScancodeStream::new();
     let mut keyboard = Keyboard::new(
         ScancodeSet1::new(),
@@ -81,13 +188,13 @@ pub async fn run_shell(memory_stats: MemoryStats) {
     );
 
     let mut shell = Shell::new(memory_stats);
-    println!("{}", BANNER);
-    vga_buffer::prompt();
+    let mut desktop = Desktop::new(memory_stats);
+    desktop.render_menu();
 
     while let Some(scancode) = scancodes.next().await {
         if let Ok(Some(key_event)) = keyboard.add_byte(scancode) {
-            if let Some(DecodedKey::Unicode(character)) = keyboard.process_keyevent(key_event) {
-                shell.on_char(character);
+            if let Some(key) = keyboard.process_keyevent(key_event) {
+                route(key, &mut desktop, &mut shell);
             }
         }
     }

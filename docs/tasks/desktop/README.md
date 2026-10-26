@@ -52,7 +52,7 @@
 | [OS-29 · Сделать главное меню](OS-29_MENU.md) | OS-28 | DONE | [Три состояния меню в гостевом VGA и переходы; 53/53](../../../src/desktop.rs) |
 | [OS-30 · Сделать окно калькулятора](OS-30_CALCULATOR.md) | OS-29 | DONE | [Целочисленные вычисления и ошибки](../../../src/calculator.rs); [окно VGA](../../../src/desktop.rs); 56/56 |
 | [OS-31 · Показать окно сведений о системе](OS-31_SYSTEM_INFO.md) | OS-30 | DONE | [System Info: память, регионы и тики в VGA; 58/58](../../../src/desktop.rs) |
-| [OS-32 · Связать меню с клавиатурой и терминалом](OS-32_KEYBOARD_ROUTING.md) | OS-31 | TODO | — |
+| [OS-32 · Связать меню с клавиатурой и терминалом](OS-32_KEYBOARD_ROUTING.md) | OS-31 | DONE | [Одна очередь, три режима и прежняя консоль; PS/2 в QEMU, 60/60](../../../src/task/keyboard.rs) |
 | [OS-33 · Проверить интерфейс и регрессии](OS-33_DESKTOP_TESTS.md) | OS-32 | TODO | — |
 | [OS-34 · Подготовить образ и короткий показ](OS-34_DESKTOP_RELEASE.md) | OS-33 | TODO | — |
 
