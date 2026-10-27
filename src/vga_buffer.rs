@@ -254,79 +254,85 @@ fn expected(byte: u8, color: ColorCode) -> ScreenChar {
 
 #[test_case]
 fn frame_clips_coordinates_text_and_rectangles() {
-    let spot = ColorCode::new(Color::White, Color::Blue);
-    let background = ColorCode::new(Color::LightGreen, Color::Red);
-    with_frame(|f| {
-        f.fill(0, 0, 80, 25, b'.', background);
-        f.cell(79, 24, b'A', spot);
-        f.cell(80, 24, b'!', spot);
-        f.cell(79, 25, b'!', spot);
-        f.text(78, 4, "XYZ", spot);
-        f.fill(78, 23, usize::MAX, 1, b'F', spot);
-        f.fill(0, 0, 0, usize::MAX, b'!', spot);
-        f.fill(0, 0, usize::MAX, 0, b'!', spot);
-        f.fill(usize::MAX, usize::MAX, 2, 2, b'!', spot);
-    });
-    let writer = WRITER.lock();
-    for y in 0..25 {
-        for x in 0..80 {
-            let want = match (x, y) {
-                (79, 24) => expected(b'A', spot),
-                (78, 4) => expected(b'X', spot),
-                (79, 4) => expected(b'Y', spot),
-                (78..=79, 23) => expected(b'F', spot),
-                _ => expected(b'.', background),
-            };
-            assert_eq!(writer.buffer.chars[y][x].read(), want);
+    x86_64::instructions::interrupts::without_interrupts(|| {
+        let spot = ColorCode::new(Color::White, Color::Blue);
+        let background = ColorCode::new(Color::LightGreen, Color::Red);
+        with_frame(|f| {
+            f.fill(0, 0, 80, 25, b'.', background);
+            f.cell(79, 24, b'A', spot);
+            f.cell(80, 24, b'!', spot);
+            f.cell(79, 25, b'!', spot);
+            f.text(78, 4, "XYZ", spot);
+            f.fill(78, 23, usize::MAX, 1, b'F', spot);
+            f.fill(0, 0, 0, usize::MAX, b'!', spot);
+            f.fill(0, 0, usize::MAX, 0, b'!', spot);
+            f.fill(usize::MAX, usize::MAX, 2, 2, b'!', spot);
+        });
+        let writer = WRITER.lock();
+        for y in 0..25 {
+            for x in 0..80 {
+                let want = match (x, y) {
+                    (79, 24) => expected(b'A', spot),
+                    (78, 4) => expected(b'X', spot),
+                    (79, 4) => expected(b'Y', spot),
+                    (78..=79, 23) => expected(b'F', spot),
+                    _ => expected(b'.', background),
+                };
+                assert_eq!(writer.buffer.chars[y][x].read(), want);
+            }
         }
-    }
+    });
 }
 
 #[test_case]
 fn frame_window_preserves_neighbors_and_draws_offset_shadow() {
-    let face = ColorCode::new(Color::Black, Color::LightGray);
-    let shadow = ColorCode::new(Color::DarkGray, Color::Black);
-    let ground = ColorCode::new(Color::Yellow, Color::Blue);
-    with_frame(|f| {
-        f.fill(0, 0, 80, 25, b'.', ground);
-        f.window(2, 3, 5, 3, face, shadow);
-        f.window(79, 24, usize::MAX, usize::MAX, face, shadow);
-        f.window(10, 10, 0, 3, face, shadow);
-        f.window(10, 10, 4, 0, face, shadow);
-    });
-    let writer = WRITER.lock();
-    for y in 0..25 {
-        for x in 0..80 {
-            let want = match (x, y) {
-                (2 | 6, 3 | 5) | (79, 24) => expected(b'+', face),
-                (3..=5, 3 | 5) => expected(b'-', face),
-                (2 | 6, 4) => expected(b'|', face),
-                (3..=5, 4) => expected(b' ', face),
-                (7, 4..=5) | (3..=7, 6) => expected(b' ', shadow),
-                _ => expected(b'.', ground),
-            };
-            assert_eq!(writer.buffer.chars[y][x].read(), want);
+    x86_64::instructions::interrupts::without_interrupts(|| {
+        let face = ColorCode::new(Color::Black, Color::LightGray);
+        let shadow = ColorCode::new(Color::DarkGray, Color::Black);
+        let ground = ColorCode::new(Color::Yellow, Color::Blue);
+        with_frame(|f| {
+            f.fill(0, 0, 80, 25, b'.', ground);
+            f.window(2, 3, 5, 3, face, shadow);
+            f.window(79, 24, usize::MAX, usize::MAX, face, shadow);
+            f.window(10, 10, 0, 3, face, shadow);
+            f.window(10, 10, 4, 0, face, shadow);
+        });
+        let writer = WRITER.lock();
+        for y in 0..25 {
+            for x in 0..80 {
+                let want = match (x, y) {
+                    (2 | 6, 3 | 5) | (79, 24) => expected(b'+', face),
+                    (3..=5, 3 | 5) => expected(b'-', face),
+                    (2 | 6, 4) => expected(b'|', face),
+                    (3..=5, 4) => expected(b' ', face),
+                    (7, 4..=5) | (3..=7, 6) => expected(b' ', shadow),
+                    _ => expected(b'.', ground),
+                };
+                assert_eq!(writer.buffer.chars[y][x].read(), want);
+            }
         }
-    }
+    });
 }
 
 #[test_case]
 fn frame_leaves_console_position_and_color_untouched() {
-    let style = ColorCode::new(Color::LightRed, Color::Black);
-    let (column, color) = {
+    x86_64::instructions::interrupts::without_interrupts(|| {
+        let style = ColorCode::new(Color::LightRed, Color::Black);
+        let (column, color) = {
+            let mut writer = WRITER.lock();
+            let saved = (writer.column_position, writer.color_code);
+            writer.column_position = 3;
+            writer.color_code = style;
+            saved
+        };
+        with_frame(|f| f.text(18, 8, "window", ColorCode::new(Color::Black, Color::Cyan)));
+        crate::print!("X");
         let mut writer = WRITER.lock();
-        let saved = (writer.column_position, writer.color_code);
-        writer.column_position = 3;
-        writer.color_code = style;
-        saved
-    };
-    with_frame(|f| f.text(18, 8, "window", ColorCode::new(Color::Black, Color::Cyan)));
-    crate::print!("X");
-    let mut writer = WRITER.lock();
-    assert_eq!(writer.column_position, 4);
-    assert_eq!(writer.buffer.chars[24][3].read(), expected(b'X', style));
-    writer.column_position = column;
-    writer.color_code = color;
+        assert_eq!(writer.column_position, 4);
+        assert_eq!(writer.buffer.chars[24][3].read(), expected(b'X', style));
+        writer.column_position = column;
+        writer.color_code = color;
+    });
 }
 
 /// Like the `print!` macro in the standard library, but prints to the VGA text buffer.
