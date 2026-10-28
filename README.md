@@ -8,14 +8,14 @@
 
 ## Запуск рабочего стола без сборки
 
-На подготовленном ПК откройте PowerShell в корне репозитория. Чтобы загрузить **новое меню**:
+На подготовленном ПК откройте PowerShell в корне репозитория. Чтобы загрузить **исправленное меню** после повторного аудита OS-27–OS-34:
 
 ~~~powershell
 . .\env.ps1
-qemu-system-x86_64 -m 128M -drive "format=raw,file=demo/desktop.bin" -snapshot -nic none
+qemu-system-x86_64 -m 128M -drive "format=raw,file=demo/desktop-fixed.bin" -snapshot -nic none
 ~~~
 
-Локальный `demo/desktop.bin`: **875520 байт**, SHA256 `5AA5ADBFCEDD15E76CB130AF501AAA7F7619A69021D9C65491DB7D10320E1CE0`. Его можно проверить командой `Get-FileHash demo/desktop.bin -Algorithm SHA256`. Образ не хранится в Git. Параметр `-snapshot` оставляет файл неизменным, `-nic none` отключает виртуальную сеть.
+Локальный `demo/desktop-fixed.bin`: **876032 байт**, SHA256 `96798290B85AA02759F1DEC6177D89B60186184EA9FFF3147F2056E3C467B714`. Проверка: `Get-FileHash demo/desktop-fixed.bin -Algorithm SHA256`. Образ не хранится в Git. Параметр `-snapshot` оставляет файл неизменным, `-nic none` отключает виртуальную сеть.
 
 | Экран | Клавиши |
 |---|---|
@@ -27,6 +27,17 @@ qemu-system-x86_64 -m 128M -drive "format=raw,file=demo/desktop.bin" -snapshot -
 Esc возвращает к прежнему пункту; в меню Esc ничего не меняет. Интерфейс — ASCII в VGA 80×25, раскладка US, одно полноэкранное приложение или окно за раз. Мыши, дискового сохранения и фонового обновления нет.
 
 **Показ примерно на минуту.** Откройте Terminal, выполните `echo hello` и `mem`. Через Esc вернитесь к меню, выберите Calculator: `12+30` → 42, `1/0` → ошибка, `6*7` → 42. Вернитесь, выберите System Info, сравните MiB с `mem`; через секунду нажмите R и покажите рост Ticks. Нажмите Esc, затем ↓ и Enter: откроется Terminal. Выполните `history`: там команды терминала, но ни одного выражения. [Реестр и сценарий](docs/tasks/desktop/README.md) · [Протокол измерений](docs/tasks/desktop/CHECKS.md).
+
+### Архивный рабочий стол OS-34
+
+Исходный выпуск **не заменён**: `demo/desktop.bin`, 875520 байт, SHA256 `5AA5ADBFCEDD15E76CB130AF501AAA7F7619A69021D9C65491DB7D10320E1CE0`. Для сравнения загрузите его отдельно, закрыв предыдущий QEMU:
+
+~~~powershell
+. .\env.ps1
+qemu-system-x86_64 -m 128M -drive "format=raw,file=demo/desktop.bin" -snapshot -nic none
+~~~
+
+В архивном меню мог мигать аппаратный курсор в левом верхнем углу. В первичном образе выше он скрыт; программный маркер калькулятора сохранён. [Что проверялось после исправления](docs/tasks/desktop/CHECKS.md#desktop-audit).
 
 ## Запуск прежней консоли без сборки
 
@@ -41,7 +52,7 @@ qemu-system-x86_64 -m 128M -drive "format=raw,file=demo/kernel.bin" -snapshot -n
 
 ## Сборка и тестирование исходников
 
-Проверенный коммит исходников рабочего стола: `fbab2c440416a2c3452c18de9cb3b667895cba29` (`feature/os-33-desktop-tests`). В OS-34 меняется документация, новый код ядра не добавляется.
+Исправленные исходники — в локальной ветке `fix/desktop-audit-os27-34`, созданной от `94524efea42a3cda32e8033f3a43ea145de6925f`. Для архивного выпуска OS-34 проверен код `fbab2c440416a2c3452c18de9cb3b667895cba29`; сам коммит OS-34 менял только документацию.
 
 Проверенная среда Windows x86_64 GNU: `rustc 1.103.0-nightly (1e69bab43 2026-12-19)`, `cargo 1.103.0-nightly (27b02cce6 2026-12-18)`, `bootimage 0.10.5`, `QEMU 11.2.0 (v11.2.0-12142-g6a538989ad)`. Образ загружается в x86_64 QEMU с BIOS; другие платформы не проверены.
 

@@ -73,6 +73,22 @@ pub struct Frame<'a> {
     buffer: &'a mut Buffer,
 }
 
+/// The desktop draws its own input marker. Hide the BIOS text-mode cursor once.
+pub(crate) fn hide_hardware_cursor() {
+    use x86_64::instructions::{interrupts, port::Port};
+    interrupts::without_interrupts(|| unsafe {
+        // Color VGA CRTC: bit 5 of Cursor Start disables the hardware overlay.
+        // Leave the scan-line settings and the selected register unchanged.
+        let mut index = Port::<u8>::new(0x3d4);
+        let mut data = Port::<u8>::new(0x3d5);
+        let previous = index.read();
+        index.write(0x0a);
+        let start = data.read();
+        data.write(start | (1 << 5));
+        index.write(previous);
+    });
+}
+
 /// Draw one complete frame with a single writer lock. Use only frame methods inside.
 pub fn with_frame(draw: impl FnOnce(&mut Frame<'_>)) {
     x86_64::instructions::interrupts::without_interrupts(|| {

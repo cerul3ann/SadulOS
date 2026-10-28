@@ -25,13 +25,10 @@ static WAKER: AtomicWaker = AtomicWaker::new();
 /// Must not block or allocate.
 pub(crate) fn add_scancode(scancode: u8) {
     if let Ok(queue) = SCANCODE_QUEUE.try_get() {
-        if let Err(_) = queue.push(scancode) {
-            println!("WARNING: scancode queue full; dropping keyboard input");
-        } else {
+        // No VGA output from IRQ1, including before initialization or on overflow.
+        if queue.push(scancode).is_ok() {
             WAKER.wake();
         }
-    } else {
-        println!("WARNING: scancode queue uninitialized");
     }
 }
 
@@ -181,6 +178,7 @@ mod tests {
 /// One input task owns the decoder and both persistent states outside IRQ context.
 pub async fn run_desktop(memory_stats: MemoryStats) {
     let mut scancodes = ScancodeStream::new();
+    vga_buffer::hide_hardware_cursor();
     let mut keyboard = Keyboard::new(
         ScancodeSet1::new(),
         layouts::Us104Key,
