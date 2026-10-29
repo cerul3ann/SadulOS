@@ -1,5 +1,7 @@
 # Задачи первой версии
 
+[Этап 3 · Системные команды OS-35–44](terminal/README.md) · [Этап 4 · RAMFS OS-45–52](ramfs/README.md)
+
 [Проект](../../README.md) · [Порядок работы](IMPLEMENTATION_GUIDE.md) · [Контрольные точки](EXECUTION_SCHEME.md) · [Проверки в QEMU](KERNEL_QUALITY_GATE.md)
 
 [Устройство ядра](KERNEL_BASELINE.md) · [Интерфейсы](CONTRACT_WORKFLOW.md) · [Выпуск](RELEASE_ROADMAP.md) · [Рабочий стол OS-27–34](desktop/README.md)

@@ -1,0 +1,112 @@
+# Проверки терминала SadulOS
+
+## OS-35
+
+**Исходная точка.** Проверялись исходники исправленного рабочего стола `519ca19ba3b3d9c3f888705a94d863b9da3f77f7` (`fix/desktop-audit-os27-34`). В исходной рабочей копии обнаружены только 21 подготовленный документ: навигация, два реестра и 18 карточек OS-35–52. Цели файловых ссылок проверены. Изменений ядра, конфигурации и зависимостей нет.
+
+**Среда.** Windows x86_64-pc-windows-gnu; rustc 1.103.0-nightly (1e69bab43, 2026-12-19), LLVM 23.1.8; Cargo 1.103.0-nightly (27b02cce6, 2026-12-18); bootimage 0.10.5; QEMU 11.2.0 (v11.2.0-12142-g6a538989ad).
+
+| Образ в demo/ | Байт | SHA256 до проверки и после неё (совпали) |
+|---|---:|---|
+| baseline.bin | 780800 | `98A78D6EFA97098469CF1398F757E47EDA06DE05ED773806392D68D78457546C` |
+| kernel.bin | 845824 | `08F5C55A4254FF19F161603E61649C42E431B870FAD890AD4537153E025277BA` |
+| desktop.bin | 875520 | `5AA5ADBFCEDD15E76CB130AF501AAA7F7619A69021D9C65491DB7D10320E1CE0` |
+| desktop-fixed.bin | 876032 | `96798290B85AA02759F1DEC6177D89B60186184EA9FFF3147F2056E3C467B714` |
+
+**Сборка и тесты.** После `. .\env.ps1` и `$env:CARGO_NET_OFFLINE='true'`: `cargo check --offline --locked`, полный `cargo test --offline --locked`, `cargo bootimage` и `git diff --check` завершились кодом 0. Сборка записала образ только в `target/x86_64-blog_os/debug/bootimage-blog_os.bin`. В гостях прошли **60/60**: библиотека 52, ядро 1, basic_boot 1, heap_allocation 4, should_panic 1, stack_overflow 1. Rustdoc: 0 примеров, код 0. Существующее предупреждение в `src/allocator.rs:72` и сообщение future-incompatibility о nightly core не изменялись.
+
+Для изолированного прогона все тестовые ВМ использовали `-snapshot -nic none`. Эти параметры надо передавать только QEMU: при передаче через общий `cargo test -- …` все 60 гостевых тестов прошли, но rustdoc отверг параметр `-s` (код Cargo 101). В успешном повторе runner переопределён **лишь для одного вызова**, без изменения проекта. Воспроизведение из PowerShell с Python в PATH:
+
+~~~powershell
+. .\env.ps1
+$env:CARGO_NET_OFFLINE='true'
+@'
+import json, subprocess
+runner = ['python', '-c', "import subprocess,sys;sys.exit(subprocess.call(['bootimage','runner',*sys.argv[1:],'-snapshot','-nic','none']))"]
+args = ['cargo','--config','target.x86_64-blog_os.runner='+json.dumps(runner),'test','--offline','--locked']
+raise SystemExit(subprocess.call(args))
+'@ | python -
+~~~
+
+**Прямой запуск пользовательского образа.** Из корня SadulOS:
+
+~~~powershell
+. .\env.ps1
+qemu-system-x86_64 -machine pc -m 128M -drive "format=raw,file=demo/desktop-fixed.bin" -snapshot -nic none
+~~~
+
+Проверено в отдельной QEMU, без Cargo и пересборки. При автоматизации дополнительно использованы `-display none -qmp stdio -serial none -monitor none`; клавиши подавались в гостевую PS/2, вывод считан из VGA 80×25. Ожидалось три приложения и прежнее поведение консоли; наблюдения:
+
+- При загрузке меню выбрало Terminal. Enter открыл терминал с заголовком и одним приглашением `os>`.
+- `help` → `help echo clear about ticks mem history`; `echo ok` → `ok`; `history` → ровно `help`, затем `echo ok` на отдельных строках.
+- `mem` → `Usable at boot: 2 regions, 126398464 bytes, 120 MiB`. Calculator принял `6*7` → `Result: 42`. System Info показал `Usable at boot: 120 MiB`, `Regions: 2` и `Ticks: 23`; Esc вернул в меню с выделенным System Info.
+- Все четыре контрольные суммы после запуска неизменны. Физическая клавиатура и оконный фокус Windows не проверялись. На этом этапе замер только при 128 МиБ.
+
+**Независимый повтор.** Все четыре команды повторно завершились кодом 0. В шести изолированных тестовых ВМ прошли те же 60 проверок. В отдельном запуске пользовательского образа подтверждены три приложения, результат 42, два региона / 120 МиБ; при обновлении System Info счётчик вырос с 33 до 41. На 197 локальных ссылках проверены файловые цели, не якоря. Проверка принята без изменения программы.
+
+### Исходные имена тестов (60)
+
+Имена из последовательного вывода тестовых ядер (пометка `[ok]` у каждого):
+
+~~~text
+blog_os::calculator::tests::arithmetic_is_checked_and_requires_exactly_two_decimal_operands
+blog_os::calculator::tests::input_is_bounded_editable_and_reusable_after_every_answer
+blog_os::desktop::tests::calculator_window_edits_clears_and_reopens_in_guest_vga
+blog_os::desktop::tests::info_displays_boot_mib_and_replaces_long_fields_without_scrolling
+blog_os::desktop::tests::info_samples_real_timer_only_on_entry_and_refresh
+blog_os::desktop::tests::menu_cycles_and_keeps_selection_after_every_app
+blog_os::desktop::tests::menu_draws_all_three_choices_in_guest_vga
+blog_os::interrupts::test_breakpoint_exception
+blog_os::interrupts::tick_counter_advances_once_per_increment
+blog_os::shell::tests::banner_names_the_console_and_fits_one_ascii_row
+blog_os::shell::tests::history_caps_nine_commands_to_the_latest_eight
+blog_os::shell::tests::history_keeps_order_from_empty_to_multiple_wraps
+blog_os::shell::tests::history_overwrites_a_full_length_entry_without_showing_stale_bytes
+blog_os::shell::tests::history_preserves_command_text_and_skips_blank_and_history_queries
+blog_os::shell::tests::line_accepts_printable_ascii_boundaries
+blog_os::shell::tests::line_clear_is_idempotent_and_reuses_the_buffer
+blog_os::shell::tests::line_pop_handles_empty_and_single_byte
+blog_os::shell::tests::line_pop_reopens_one_slot_in_a_full_line
+blog_os::shell::tests::line_rejects_nonprintable_bytes_with_free_capacity
+blog_os::shell::tests::line_rejects_the_73rd_byte_without_changing_content
+blog_os::shell::tests::parse_command_without_argument_trims_edge_spaces
+blog_os::shell::tests::parse_empty_and_space_only_lines
+blog_os::shell::tests::parse_only_uses_literal_spaces
+blog_os::shell::tests::parse_preserves_inner_spaces_in_the_argument
+blog_os::shell::tests::parse_returns_subslices_of_its_input
+blog_os::shell::tests::shell_accepts_mem_and_keeps_the_boot_snapshot
+blog_os::shell::tests::shell_accepts_ticks_and_restores_prompt
+blog_os::shell::tests::shell_backspace_only_erases_accepted_characters
+blog_os::shell::tests::shell_blank_input_is_silent_and_unknown_commands_do_not_block_echo
+blog_os::shell::tests::shell_clear_requests_a_clean_screen_then_one_prompt
+blog_os::shell::tests::shell_commands_report_only_supported_commands_and_preserve_arguments
+blog_os::shell::tests::shell_enter_resets_the_line_and_prompts_once_per_enter
+blog_os::shell::tests::shell_mem_rounds_mib_down_at_binary_boundaries
+blog_os::shell::tests::shell_rejections_do_not_change_the_line_or_output
+blog_os::stats::tests::summarize_adds_usable_ranges_and_skips_reserved_memory
+blog_os::stats::tests::summarize_handles_empty_map_and_empty_regions
+blog_os::stats::tests::summarize_keeps_addresses_and_lengths_above_four_gibibytes
+blog_os::stats::tests::summarize_rejects_an_overflowing_total
+blog_os::stats::tests::summarize_rejects_reversed_usable_ranges
+blog_os::stats::tests::summarize_rejects_unrepresentable_usable_addresses_only
+blog_os::task::keyboard::tests::one_key_goes_to_one_screen_and_both_escape_forms_return
+blog_os::task::keyboard::tests::set1_decodes_arrows_escape_enter_backspace_and_shift_r
+blog_os::vga_buffer::frame_clips_coordinates_text_and_rectangles
+blog_os::vga_buffer::frame_leaves_console_position_and_color_untouched
+blog_os::vga_buffer::frame_window_preserves_neighbors_and_draws_offset_shadow
+blog_os::vga_buffer::test_clear_screen_clears_all_cells_and_resets_column
+blog_os::vga_buffer::test_erase_last_erases_one_cell_and_reuses_column
+blog_os::vga_buffer::test_erase_last_respects_column_bounds
+blog_os::vga_buffer::test_println_many
+blog_os::vga_buffer::test_println_output
+blog_os::vga_buffer::test_println_simple
+blog_os::vga_buffer::test_prompt_writes_four_cells_and_restores_writer_color
+blog_os::trivial_assertion
+basic_boot::test_println
+heap_allocation::large_vec
+heap_allocation::many_boxes
+heap_allocation::many_boxes_long_lived
+heap_allocation::simple_allocation
+should_panic::should_fail
+stack_overflow::stack_overflow
+~~~
