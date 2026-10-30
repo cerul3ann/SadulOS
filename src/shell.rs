@@ -1,3 +1,5 @@
+mod commands;
+
 use crate::stats::MemoryStats;
 
 pub(crate) const BANNER: &str = "SadulOS | Type help for commands";
@@ -155,7 +157,9 @@ impl Shell {
                     emit(Output::NewLine);
                     match command {
                         "" => {}
-                        "help" => emit(Output::TextLine("help echo clear about ticks mem history")),
+                        "help" => commands::help(argument, |s| emit(Output::TextLine(s))),
+                        "ver" if argument.is_empty() => emit(Output::TextLine(commands::VERSION)),
+                        "ver" => emit(Output::TextLine("Usage: ver")),
                         "history" => {
                             for entry in self.history.iter() {
                                 emit(Output::TextLine(entry));
@@ -304,7 +308,7 @@ mod tests {
         }
     }
 
-    fn assert_history(shell: &mut Shell, request: &str, expected: &[&str]) {
+    fn assert_text_rows(shell: &mut Shell, request: &str, expected: &[&str]) {
         for character in request.chars() {
             shell.handle_char(character, |_| {});
         }
@@ -324,7 +328,7 @@ mod tests {
                 assert_eq!(stage, 1);
                 stage = 2;
             }
-            _ => panic!("unexpected history output"),
+            _ => panic!("unexpected output"),
         });
         assert_eq!(stage, 2);
         assert!(rows.next().is_none());
@@ -341,8 +345,8 @@ mod tests {
         for command in commands {
             submit_without_capture(&mut shell, command);
         }
-        assert_history(&mut shell, "history", &commands[1..]);
-        assert_history(&mut shell, "history", &commands[1..]);
+        assert_text_rows(&mut shell, "history", &commands[1..]);
+        assert_text_rows(&mut shell, "history", &commands[1..]);
     }
 
     #[test_case]
@@ -354,12 +358,12 @@ mod tests {
             "echo o", "echo p", "echo q", "echo r", "echo s", "echo t", "echo u",
             "echo v", "echo w", "echo x", "echo y", "echo z",
         ];
-        assert_history(&mut shell, "history", &[]);
+        assert_text_rows(&mut shell, "history", &[]);
         for (index, &command) in commands.iter().enumerate() {
             submit_without_capture(&mut shell, command);
             let count = index + 1;
             if matches!(count, 1 | 8 | 26) {
-                assert_history(&mut shell, "history", &commands[count.saturating_sub(8)..count]);
+                assert_text_rows(&mut shell, "history", &commands[count.saturating_sub(8)..count]);
             }
         }
     }
@@ -370,13 +374,13 @@ mod tests {
         let long = "abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz0123456789";
         assert_eq!(long.len(), 72);
         submit_without_capture(&mut shell, long);
-        assert_history(&mut shell, "history", &[long]);
+        assert_text_rows(&mut shell, "history", &[long]);
 
         let newest = ["a", "b", "c", "d", "e", "f", "g", "z"];
         for command in newest {
             submit_without_capture(&mut shell, command);
         }
-        assert_history(&mut shell, "history", &newest);
+        assert_text_rows(&mut shell, "history", &newest);
     }
 
     #[test_case]
@@ -386,10 +390,10 @@ mod tests {
             submit_without_capture(&mut shell, command);
         }
         let expected = ["EcHo  One  TWO", "echo  ok", "echo  ok", "clear"];
-        assert_history(&mut shell, "history", &expected);
-        assert_history(&mut shell, "  history  ", &expected);
-        assert_history(&mut shell, "history ignored", &expected);
-        assert_history(&mut shell, "history", &expected);
+        assert_text_rows(&mut shell, "history", &expected);
+        assert_text_rows(&mut shell, "  history  ", &expected);
+        assert_text_rows(&mut shell, "history ignored", &expected);
+        assert_text_rows(&mut shell, "history", &expected);
     }
 
     #[test_case]
@@ -559,14 +563,41 @@ mod tests {
     fn shell_commands_report_only_supported_commands_and_preserve_arguments() {
         let mut shell = Shell::new(TEST_MEMORY);
         let mut output = TestOutput::new();
-        output.submit(&mut shell, "help");
-        assert_eq!(output.last_response(), b"help echo clear about ticks mem history");
+        assert_text_rows(&mut shell, "help", &["help echo clear about ticks mem history", "ver"]);
         output.submit(&mut shell, "echo  one  two");
         assert_eq!(output.last_response(), b"one  two");
         output.submit(&mut shell, "about");
         let text = core::str::from_utf8(output.last_response()).unwrap();
         assert!(text.contains("SadulOS"));
         assert!(text.contains("Phil Opp"));
+    }
+
+    #[test_case]
+    fn every_help_topic_is_unique_ascii_and_fits_vga() {
+        use super::commands;
+        let mut shell = Shell::new(TEST_MEMORY);
+        for cmd in commands::all() {
+            assert_eq!(commands::all().filter(|c| c.name == cmd.name).count(), 1);
+            assert_eq!(cmd.syntax.split(' ').next(), Some(cmd.name));
+            for s in [cmd.name, cmd.syntax, cmd.description] {
+                assert!(!s.is_empty() && s.len() <= 79);
+                assert!(s.bytes().all(|b| (b' '..=b'~').contains(&b)));
+            }
+            assert!(cmd.name.len() + 5 <= super::LINE_CAPACITY);
+            let mut request = Line::new();
+            for b in b"help ".iter().copied().chain(cmd.name.bytes()) { assert!(request.push(b)); }
+            assert_text_rows(&mut shell, request.as_str(), &[cmd.syntax, cmd.description]);
+        }
+    }
+
+    #[test_case]
+    fn help_topic_errors_and_version_are_distinct() {
+        let mut shell = Shell::new(TEST_MEMORY);
+        assert_text_rows(&mut shell, "help mem", &["mem", "Show usable memory at boot."]);
+        assert_text_rows(&mut shell, "help bogus", &["Unknown help topic. Type help."]);
+        assert_text_rows(&mut shell, "help mem x", &["Usage: help [name]"]);
+        assert_text_rows(&mut shell, "ver", &[concat!("SadulOS | package ", env!("CARGO_PKG_VERSION"), " | x86_64")]);
+        assert_text_rows(&mut shell, "ver x", &["Usage: ver"]);
     }
 
     #[test_case]

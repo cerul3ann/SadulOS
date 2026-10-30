@@ -1,0 +1,60 @@
+//! Command metadata shared by the help list and topic lookup.
+use super::{Line, LINE_CAPACITY};
+
+pub(super) struct Command {
+    pub name: &'static str,
+    pub syntax: &'static str,
+    pub description: &'static str,
+}
+
+const fn command(name: &'static str, syntax: &'static str, description: &'static str) -> Command {
+    Command { name, syntax, description }
+}
+
+pub(super) const GROUPS: &[&[Command]] = &[
+    &[
+        command("help", "help [name]", "List commands or show help for one command."),
+        command("echo", "echo [text]", "Print text, preserving inner spaces."),
+        command("clear", "clear", "Clear the terminal screen, keeping history."),
+        command("about", "about", "Show the project and its educational base."),
+        command("ticks", "ticks", "Show the timer interrupt count since boot."),
+        command("mem", "mem", "Show usable memory at boot."),
+        command("history", "history", "List up to eight submitted commands."),
+    ],
+    &[command("ver", "ver", "Show the OS name, package version and build architecture.")],
+];
+
+pub(super) fn all() -> impl Iterator<Item = &'static Command> {
+    GROUPS.iter().flat_map(|group| group.iter())
+}
+
+pub(super) fn help(topic: &str, mut emit: impl FnMut(&str)) {
+    if topic.is_empty() {
+        for group in GROUPS {
+            let mut row = Line::new();
+            for cmd in *group {
+                if !row.as_str().is_empty() {
+                    if row.as_str().len() + 1 + cmd.name.len() > LINE_CAPACITY {
+                        emit(row.as_str());
+                        row.clear();
+                    } else {
+                        row.push(b' ');
+                    }
+                }
+                for b in cmd.name.bytes() { row.push(b); }
+            }
+            emit(row.as_str());
+        }
+    } else if topic.contains(' ') {
+        emit("Usage: help [name]");
+    } else if let Some(cmd) = all().find(|c| c.name == topic) {
+        emit(cmd.syntax);
+        emit(cmd.description);
+    } else {
+        emit("Unknown help topic. Type help.");
+    }
+}
+
+// This kernel has an x86_64 build target; do not infer host architecture.
+#[cfg(target_arch = "x86_64")]
+pub(super) const VERSION: &str = concat!("SadulOS | package ", env!("CARGO_PKG_VERSION"), " | x86_64");

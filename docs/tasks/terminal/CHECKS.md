@@ -110,3 +110,21 @@ heap_allocation::simple_allocation
 should_panic::should_fail
 stack_overflow::stack_overflow
 ~~~
+
+## OS-36
+
+Исходники до изменения: `2ef449725b4d94361a8e6cfcff7a657fe51d60b3`, среда сборки, изолированный runner и параметры QEMU как в [OS-35](#os-35). На исходном образе в терминале `help mem` и `help bogus` одинаково возвращали список семи команд; `ver` → `Unknown command. Try help.` Тест `help_topic_errors_and_version_are_distinct` до изменения реализации скомпилировался и упал с кодом 35: ожидали строку `mem`, получали прежний список. Существующий тест справки теперь сверяет **весь** ответ, а не только последнюю строку; проверки echo и about сохранены.
+
+После реализации `cargo check --offline --locked`, `cargo test --offline --locked` с изолированным runner, `cargo bootimage` и `git diff --check` → 0. Пройдено **62/62** (54 библиотечных + 8 остальных, 0 doctests); все 60 имён OS-35 сохранены. На новом `target/x86_64-blog_os/debug/bootimage-blog_os.bin` (128 МиБ, `-snapshot -nic none`, виртуальные PS/2, гостевой VGA) ожидания и результаты совпали:
+
+| Ввод | Вывод |
+|---|---|
+| `help` | `help echo clear about ticks mem history`, затем `ver` отдельной строкой |
+| `help mem` | `mem`, затем `Show usable memory at boot.` |
+| `help bogus` / `help mem x` | `Unknown help topic. Type help.` / `Usage: help [name]` |
+| `ver` / `ver x` | `SadulOS \| package 0.1.0 \| x86_64` / `Usage: ver` |
+| `echo  one  two` / `about` | `one  two` / `SadulOS \| Based on Phil Opp's Writing an OS in Rust` |
+
+Все восемь `help <имя>` показали синтаксис и описание, затем одно приглашение; максимальная длина описания 57 символов, переноса за 80 колонок не было. Проверены виртуальные клавиши, не физическая клавиатура и оконный фокус. Прежние образы не перезаписывались.
+
+При независимом повторе подтверждены 62/62 теста, справка и версия через гостевые PS/2/VGA. Проверка принята.
