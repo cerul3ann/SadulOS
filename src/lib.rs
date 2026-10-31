@@ -20,6 +20,7 @@ pub mod serial;
 pub(crate) mod shell;
 pub mod stats;
 pub mod task;
+pub(crate) mod uptime;
 pub mod vga_buffer;
 
 pub fn init() {

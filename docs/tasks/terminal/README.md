@@ -28,7 +28,7 @@ Terminal → ver → neofetch → help calc → calc 6*7 → color 0A → uptime
 |---|---|---|---|
 | [OS-35 · Зафиксировать исходное состояние](OS-35_SHELL_BASELINE.md) | OS-34 + 519ca19 | DONE | [Протокол](CHECKS.md#os-35) |
 | [OS-36 · Расширить справку и добавить ver](OS-36_COMMAND_HELP.md) | OS-35 | DONE | [Протокол](CHECKS.md#os-36) |
-| [OS-37 · Показать время работы ядра](OS-37_UPTIME.md) | OS-36 | TODO | — |
+| [OS-37 · Показать время работы ядра](OS-37_UPTIME.md) | OS-36 | DONE | [Протокол](CHECKS.md#os-37) |
 | [OS-38 · Добавить cpu и sysinfo](OS-38_CPU_SYSINFO.md) | OS-37 | TODO | — |
 | [OS-39 · Прочитать дату и время RTC](OS-39_RTC_CLOCK.md) | OS-38 | TODO | — |
 | [OS-40 · Связать терминал с меню и калькулятором](OS-40_TERMINAL_TOOLS.md) | OS-39 | TODO | — |

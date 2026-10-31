@@ -104,6 +104,7 @@ enum Output<'a> {
     NewLine,
     Prompt,
     TextLine(&'a str),
+    Formatted(core::fmt::Arguments<'a>),
     TickLine(u64),
     MemoryLine { regions: usize, bytes: u64, mib: u64 },
     ClearScreen,
@@ -130,6 +131,7 @@ impl Shell {
             Output::NewLine => crate::println!(),
             Output::Prompt => crate::vga_buffer::prompt(),
             Output::TextLine(text) => crate::println!("{}", text),
+            Output::Formatted(args) => crate::println!("{}", args),
             Output::TickLine(value) => crate::println!("Ticks: {}", value),
             Output::MemoryLine { regions, bytes, mib } => crate::println!(
                 "Usable at boot: {} regions, {} bytes, {} MiB",
@@ -166,6 +168,11 @@ impl Shell {
                             }
                         }
                         "echo" => emit(Output::TextLine(argument)),
+                        "uptime" if argument.is_empty() => {
+                            let uptime = crate::uptime::Uptime::from_ticks(crate::interrupts::ticks());
+                            emit(Output::Formatted(format_args!("{}", uptime)));
+                        }
+                        "uptime" => emit(Output::TextLine("Usage: uptime")),
                         "ticks" => emit(Output::TickLine(crate::interrupts::ticks())),
                         "mem" => emit(Output::MemoryLine {
                             regions: self.memory_stats.regions,
@@ -211,6 +218,7 @@ mod tests {
         NewLine,
         Prompt,
         TextLine,
+        Formatted,
         TickLine(u64),
         MemoryLine { regions: usize, bytes: u64, mib: u64 },
         ClearScreen,
@@ -280,6 +288,7 @@ mod tests {
                         self.column = 0;
                         Event::TextLine
                     }
+                    Output::Formatted(_) => Event::Formatted,
                     Output::TickLine(value) => {
                         self.row.fill(b' ');
                         self.column = 0;
@@ -563,7 +572,7 @@ mod tests {
     fn shell_commands_report_only_supported_commands_and_preserve_arguments() {
         let mut shell = Shell::new(TEST_MEMORY);
         let mut output = TestOutput::new();
-        assert_text_rows(&mut shell, "help", &["help echo clear about ticks mem history", "ver"]);
+        assert_text_rows(&mut shell, "help", &["help echo clear about ticks mem history", "ver uptime"]);
         output.submit(&mut shell, "echo  one  two");
         assert_eq!(output.last_response(), b"one  two");
         output.submit(&mut shell, "about");
@@ -588,6 +597,13 @@ mod tests {
             for b in b"help ".iter().copied().chain(cmd.name.bytes()) { assert!(request.push(b)); }
             assert_text_rows(&mut shell, request.as_str(), &[cmd.syntax, cmd.description]);
         }
+    }
+
+    #[test_case]
+    fn uptime_command_validates_arguments_and_has_help() {
+        let mut shell = Shell::new(TEST_MEMORY);
+        assert_text_rows(&mut shell, "uptime extra", &["Usage: uptime"]);
+        assert_text_rows(&mut shell, "help uptime", &["uptime", "Show elapsed kernel time as HH:MM:SS."]);
     }
 
     #[test_case]

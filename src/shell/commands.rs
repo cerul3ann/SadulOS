@@ -21,7 +21,10 @@ pub(super) const GROUPS: &[&[Command]] = &[
         command("mem", "mem", "Show usable memory at boot."),
         command("history", "history", "List up to eight submitted commands."),
     ],
-    &[command("ver", "ver", "Show the OS name, package version and build architecture.")],
+    &[
+        command("ver", "ver", "Show the OS name, package version and build architecture."),
+        command("uptime", "uptime", "Show elapsed kernel time as HH:MM:SS."),
+    ],
 ];
 
 pub(super) fn all() -> impl Iterator<Item = &'static Command> {
