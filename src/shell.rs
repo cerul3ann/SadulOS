@@ -110,6 +110,10 @@ enum Output<'a> {
     ClearScreen,
 }
 
+fn memory_line(memory: &MemoryStats) -> Output<'static> {
+    Output::MemoryLine { regions: memory.regions, bytes: memory.bytes, mib: memory.bytes / BYTES_PER_MIB }
+}
+
 impl Shell {
     pub(crate) const fn new(memory_stats: MemoryStats) -> Self {
         Self {
@@ -174,11 +178,19 @@ impl Shell {
                         }
                         "uptime" => emit(Output::TextLine("Usage: uptime")),
                         "ticks" => emit(Output::TickLine(crate::interrupts::ticks())),
-                        "mem" => emit(Output::MemoryLine {
-                            regions: self.memory_stats.regions,
-                            bytes: self.memory_stats.bytes,
-                            mib: self.memory_stats.bytes / BYTES_PER_MIB,
-                        }),
+                        "mem" => emit(memory_line(&self.memory_stats)),
+                        "cpu" | "sysinfo" if argument.is_empty() => {
+                            let summary = command == "sysinfo";
+                            if summary { emit(Output::TextLine(commands::VERSION)); }
+                            crate::cpu::CpuInfo::read().report(|args| emit(Output::Formatted(args)));
+                            if summary {
+                                let up = crate::uptime::Uptime::from_ticks(crate::interrupts::ticks());
+                                emit(Output::Formatted(format_args!("Uptime: {}", up)));
+                                emit(memory_line(&self.memory_stats));
+                            }
+                        }
+                        "cpu" => emit(Output::TextLine("Usage: cpu")),
+                        "sysinfo" => emit(Output::TextLine("Usage: sysinfo")),
                         "about" => {
                             emit(Output::TextLine(
                                 "SadulOS | Based on Phil Opp's Writing an OS in Rust",
@@ -572,7 +584,7 @@ mod tests {
     fn shell_commands_report_only_supported_commands_and_preserve_arguments() {
         let mut shell = Shell::new(TEST_MEMORY);
         let mut output = TestOutput::new();
-        assert_text_rows(&mut shell, "help", &["help echo clear about ticks mem history", "ver uptime"]);
+        assert_text_rows(&mut shell, "help", &["help echo clear about ticks mem history", "ver uptime cpu sysinfo"]);
         output.submit(&mut shell, "echo  one  two");
         assert_eq!(output.last_response(), b"one  two");
         output.submit(&mut shell, "about");
@@ -597,6 +609,13 @@ mod tests {
             for b in b"help ".iter().copied().chain(cmd.name.bytes()) { assert!(request.push(b)); }
             assert_text_rows(&mut shell, request.as_str(), &[cmd.syntax, cmd.description]);
         }
+    }
+
+    #[test_case]
+    fn cpu_sysinfo_reject_extra_arguments_without_a_report() {
+        let mut shell = Shell::new(TEST_MEMORY);
+        assert_text_rows(&mut shell, "cpu x", &["Usage: cpu"]);
+        assert_text_rows(&mut shell, "sysinfo x", &["Usage: sysinfo"]);
     }
 
     #[test_case]

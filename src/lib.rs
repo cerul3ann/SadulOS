@@ -10,6 +10,7 @@ use core::panic::PanicInfo;
 
 pub mod allocator;
 pub mod calculator;
+pub(crate) mod cpu;
 
 pub mod desktop;
 

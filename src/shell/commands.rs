@@ -24,6 +24,8 @@ pub(super) const GROUPS: &[&[Command]] = &[
     &[
         command("ver", "ver", "Show the OS name, package version and build architecture."),
         command("uptime", "uptime", "Show elapsed kernel time as HH:MM:SS."),
+        command("cpu", "cpu", "Show the CPU vendor, model and feature flags."),
+        command("sysinfo", "sysinfo", "Show version, CPU, uptime and usable memory at boot."),
     ],
 ];
 
