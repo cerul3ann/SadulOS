@@ -110,6 +110,14 @@ enum Output<'a> {
     ClearScreen,
 }
 
+fn clock_output(command: &str, clock: Option<crate::rtc::Clock>, mut emit: impl for<'a> FnMut(Output<'a>)) {
+    match clock {
+        None => emit(Output::TextLine("RTC unavailable")),
+        Some(c) if command == "date" => emit(Output::Formatted(format_args!("{:04}-{:02}-{:02}", c.year, c.month, c.day))),
+        Some(c) => emit(Output::Formatted(format_args!("{:02}:{:02}:{:02}", c.hour, c.minute, c.second))),
+    }
+}
+
 fn memory_line(memory: &MemoryStats) -> Output<'static> {
     Output::MemoryLine { regions: memory.regions, bytes: memory.bytes, mib: memory.bytes / BYTES_PER_MIB }
 }
@@ -179,6 +187,11 @@ impl Shell {
                         "uptime" => emit(Output::TextLine("Usage: uptime")),
                         "ticks" => emit(Output::TickLine(crate::interrupts::ticks())),
                         "mem" => emit(memory_line(&self.memory_stats)),
+                        "date" | "time" if argument.is_empty() => {
+                            clock_output(command, crate::rtc::read(), &mut emit);
+                        }
+                        "date" => emit(Output::TextLine("Usage: date")),
+                        "time" => emit(Output::TextLine("Usage: time")),
                         "cpu" | "sysinfo" if argument.is_empty() => {
                             let summary = command == "sysinfo";
                             if summary { emit(Output::TextLine(commands::VERSION)); }
@@ -584,7 +597,7 @@ mod tests {
     fn shell_commands_report_only_supported_commands_and_preserve_arguments() {
         let mut shell = Shell::new(TEST_MEMORY);
         let mut output = TestOutput::new();
-        assert_text_rows(&mut shell, "help", &["help echo clear about ticks mem history", "ver uptime cpu sysinfo"]);
+        assert_text_rows(&mut shell, "help", &["help echo clear about ticks mem history", "ver uptime cpu sysinfo date time"]);
         output.submit(&mut shell, "echo  one  two");
         assert_eq!(output.last_response(), b"one  two");
         output.submit(&mut shell, "about");
@@ -608,6 +621,20 @@ mod tests {
             let mut request = Line::new();
             for b in b"help ".iter().copied().chain(cmd.name.bytes()) { assert!(request.push(b)); }
             assert_text_rows(&mut shell, request.as_str(), &[cmd.syntax, cmd.description]);
+        }
+    }
+
+    #[test_case]
+    fn date_time_reject_arguments_without_accessing_the_clock() {
+        let mut shell = Shell::new(TEST_MEMORY);
+        assert_text_rows(&mut shell, "date x", &["Usage: date"]);
+        assert_text_rows(&mut shell, "time x", &["Usage: time"]);
+        for name in ["date", "time"] {
+            let mut rows = 0;
+            super::clock_output(name, None, |ev| {
+                assert!(matches!(ev, Output::TextLine("RTC unavailable"))); rows += 1;
+            });
+            assert_eq!(rows, 1);
         }
     }
 

@@ -17,6 +17,7 @@ pub mod desktop;
 pub mod gdt;
 pub mod interrupts;
 pub mod memory;
+pub(crate) mod rtc;
 pub mod serial;
 pub(crate) mod shell;
 pub mod stats;
