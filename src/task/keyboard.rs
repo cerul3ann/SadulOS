@@ -1,7 +1,7 @@
 use crate::{
     println,
     desktop::{Desktop, MenuKey, Screen},
-    shell::{BANNER, Shell},
+    shell::{Action, BANNER, Shell},
     stats::MemoryStats,
     vga_buffer,
 };
@@ -69,12 +69,16 @@ impl Stream for ScancodeStream {
     }
 }
 
+fn return_to_menu(desktop: &mut Desktop, shell: &mut Shell) {
+    if desktop.screen() == Screen::Terminal { shell.cancel_input(); }
+    if desktop.navigate(MenuKey::Escape) { desktop.render_menu(); }
+}
+
 /// Route by the screen that received the event; never redispatch an opening key.
 fn route(key: DecodedKey, desktop: &mut Desktop, shell: &mut Shell) {
     use pc_keyboard::{DecodedKey::{RawKey, Unicode}, KeyCode};
     if matches!(key, Unicode('\x1b') | RawKey(KeyCode::Escape)) {
-        if desktop.screen() == Screen::Terminal { shell.cancel_input(); }
-        if desktop.navigate(MenuKey::Escape) { desktop.render_menu(); }
+        return_to_menu(desktop, shell);
         return;
     }
     match desktop.screen() {
@@ -99,7 +103,9 @@ fn route(key: DecodedKey, desktop: &mut Desktop, shell: &mut Shell) {
             }
         }
         Screen::Terminal => {
-            if let Unicode(ch) = key { shell.on_char(ch); }
+            if let Unicode(ch) = key {
+                if shell.on_char(ch) == Action::Menu { return_to_menu(desktop, shell); }
+            }
         }
         Screen::Calculator => {
             let calculator = desktop.calculator_mut();

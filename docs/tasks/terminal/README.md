@@ -31,7 +31,7 @@ Terminal → ver → neofetch → help calc → calc 6*7 → color 0A → uptime
 | [OS-37 · Показать время работы ядра](OS-37_UPTIME.md) | OS-36 | DONE | [Протокол](CHECKS.md#os-37) |
 | [OS-38 · Добавить cpu и sysinfo](OS-38_CPU_SYSINFO.md) | OS-37 | DONE | [Протокол](CHECKS.md#os-38) |
 | [OS-39 · Прочитать дату и время RTC](OS-39_RTC_CLOCK.md) | OS-38 | DONE | [Протокол](CHECKS.md#os-39) |
-| [OS-40 · Связать терминал с меню и калькулятором](OS-40_TERMINAL_TOOLS.md) | OS-39 | TODO | — |
+| [OS-40 · Связать терминал с меню и калькулятором](OS-40_TERMINAL_TOOLS.md) | OS-39 | DONE | [Протокол](CHECKS.md#os-40) |
 | [OS-41 · Добавить color и neofetch](OS-41_TERMINAL_STYLE.md) | OS-40 | TODO | — |
 | [OS-42 · Добавить навигацию по строке и истории](OS-42_LINE_EDITOR.md) | OS-41 | TODO | — |
 | [OS-43 · Добавить reboot и shutdown для QEMU](OS-43_VM_POWER.md) | OS-42 | TODO | — |

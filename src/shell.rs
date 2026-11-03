@@ -98,6 +98,14 @@ pub(crate) struct Shell {
     history: History,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Action { Stay, Menu }
+
+fn calculate(arg: &str) -> Result<i32, &'static str> {
+    if arg.len() > 24 { return Err("Expression exceeds 24 characters"); }
+    crate::calculator::evaluate(arg).map_err(|error| error.message())
+}
+
 enum Output<'a> {
     Echo(u8),
     Erase,
@@ -136,7 +144,7 @@ impl Shell {
         self.line.clear();
     }
 
-    pub(crate) fn on_char(&mut self, character: char) {
+    pub(crate) fn on_char(&mut self, character: char) -> Action {
         self.handle_char(character, |output| match output {
             Output::Echo(byte) => crate::print!("{}", char::from(byte)),
             Output::Erase => crate::vga_buffer::erase_last(),
@@ -150,10 +158,10 @@ impl Shell {
                 regions, bytes, mib
             ),
             Output::ClearScreen => crate::vga_buffer::clear_screen(),
-        });
+        })
     }
 
-    fn handle_char(&mut self, character: char, mut emit: impl for<'a> FnMut(Output<'a>)) {
+    fn handle_char(&mut self, character: char, mut emit: impl for<'a> FnMut(Output<'a>)) -> Action {
         match character {
             '\x08' => {
                 if self.line.pop() {
@@ -164,6 +172,10 @@ impl Shell {
                 let (command, argument) = parse(self.line.as_str());
                 if !command.is_empty() && command != "history" {
                     self.history.record(&self.line);
+                }
+                if command == "menu" && argument.is_empty() {
+                    self.line.clear();
+                    return Action::Menu; // The router draws the menu; no terminal prompt.
                 }
                 if command == "clear" {
                     emit(Output::ClearScreen);
@@ -179,6 +191,11 @@ impl Shell {
                                 emit(Output::TextLine(entry));
                             }
                         }
+                        "menu" => emit(Output::TextLine("Usage: menu")),
+                        "calc" => match calculate(argument) {
+                            Ok(value) => emit(Output::Formatted(format_args!("Result: {}", value))),
+                            Err(message) => emit(Output::TextLine(message)),
+                        },
                         "echo" => emit(Output::TextLine(argument)),
                         "uptime" if argument.is_empty() => {
                             let uptime = crate::uptime::Uptime::from_ticks(crate::interrupts::ticks());
@@ -223,6 +240,7 @@ impl Shell {
             }
             _ => {}
         }
+        Action::Stay
     }
 }
 
@@ -597,7 +615,7 @@ mod tests {
     fn shell_commands_report_only_supported_commands_and_preserve_arguments() {
         let mut shell = Shell::new(TEST_MEMORY);
         let mut output = TestOutput::new();
-        assert_text_rows(&mut shell, "help", &["help echo clear about ticks mem history", "ver uptime cpu sysinfo date time"]);
+        assert_text_rows(&mut shell, "help", &["help echo clear about ticks mem history", "ver uptime cpu sysinfo date time", "calc menu"]);
         output.submit(&mut shell, "echo  one  two");
         assert_eq!(output.last_response(), b"one  two");
         output.submit(&mut shell, "about");
@@ -622,6 +640,36 @@ mod tests {
             for b in b"help ".iter().copied().chain(cmd.name.bytes()) { assert!(request.push(b)); }
             assert_text_rows(&mut shell, request.as_str(), &[cmd.syntax, cmd.description]);
         }
+    }
+
+    #[test_case]
+    fn calculator_and_menu_reject_bad_inputs_without_leaving_terminal() {
+        let mut shell = Shell::new(TEST_MEMORY);
+        assert_text_rows(&mut shell, "calc", &["Enter an expression"]);
+        assert_text_rows(&mut shell, "calc 1/0", &["Cannot divide by zero"]);
+        assert_text_rows(&mut shell, "calc 00000000000000000000001+0", &["Expression exceeds 24 characters"]);
+        assert_text_rows(&mut shell, "menu extra", &["Usage: menu"]);
+    }
+
+    #[test_case]
+    fn terminal_calc_checks_exact_length_and_uses_window_arithmetic() {
+        use super::calculate;
+        for (expr,value) in [("12+30",42),("3-8",-5),("7/2",3),("0000000000000000000001+0",1)] {
+            assert_eq!(calculate(expr), Ok(value));
+        }
+        assert_eq!(calculate("00000000000000000000001+0"), Err("Expression exceeds 24 characters"));
+        assert_eq!(calculate("1/0"), Err(crate::calculator::CalcError::DivideByZero.message()));
+        assert_eq!(calculate("2147483647+1"), Err(crate::calculator::CalcError::Overflow.message()));
+    }
+
+    #[test_case]
+    fn menu_returns_one_action_without_a_prompt_and_preserves_history() {
+        let mut shell = Shell::new(TEST_MEMORY);
+        for ch in "menu".chars() { shell.handle_char(ch, |_| {}); }
+        let action = shell.handle_char('\n', |_| panic!("unexpected terminal output on menu"));
+        assert_eq!(action, super::Action::Menu);
+        assert!(shell.line.as_str().is_empty());
+        assert_text_rows(&mut shell, "history", &["menu"]);
     }
 
     #[test_case]
