@@ -3,13 +3,15 @@ use lazy_static::lazy_static;
 use spin::Mutex;
 use volatile::Volatile;
 
+pub(crate) const DEFAULT_TERMINAL_COLOR: u8 = 0x0e; // Yellow on black.
+
 lazy_static! {
     /// A global `Writer` instance that can be used for printing to the VGA text buffer.
     ///
     /// Used by the `print!` and `println!` macros.
     pub static ref WRITER: Mutex<Writer> = Mutex::new(Writer {
         column_position: 0,
-        color_code: ColorCode::new(Color::Yellow, Color::Black),
+        color_code: ColorCode(DEFAULT_TERMINAL_COLOR),
         buffer: unsafe { &mut *(0xb8000 as *mut Buffer) },
     });
 }
@@ -163,6 +165,45 @@ pub struct Writer {
     buffer: &'static mut Buffer,
 }
 
+impl ColorCode {
+    fn accent(self, error: bool) -> Self {
+        let bg = self.0 >> 4;
+        // In the standard VGA palette, brown needs light ink, whereas green,
+        // cyan and grey need dark ink. These pairs keep at least 4:1 contrast.
+        let (first, second) = match (bg, error) {
+            (0, true) => (12, 14),
+            (2, _) => (0, 1),
+            (3 | 7, false) => (0, 1),
+            (3 | 7, true) => (1, 0),
+            (6, false) => (15, 14),
+            (_, true) => (14, 15),
+            (_, false) => (11, 15),
+        };
+        let fg = if first == self.0 & 15 { second } else { first };
+        ColorCode(bg << 4 | fg)
+    }
+}
+
+#[test_case]
+fn terminal_accents_keep_four_to_one_contrast_on_all_backgrounds() {
+    // Relative luminance of the standard 16 VGA colors, scaled by 10000.
+    const Y: [u32; 16] = [0, 290, 2875, 3165, 855, 1145, 1504, 4020, 908, 1565, 7411, 8067, 2841, 3498, 9344, 10000];
+    for bg in 0..8 {
+        for ink in 0..16 {
+            if bg == ink { continue; }
+            let normal = ColorCode(bg << 4 | ink);
+            for error in [false, true] {
+                let accent = normal.accent(error).0;
+                let fg = accent & 15;
+                assert_eq!(accent >> 4, bg);
+                assert_ne!(fg, ink);
+                let (a,b) = (Y[fg as usize] + 500, Y[bg as usize] + 500);
+                assert!(a.max(b) >= 4 * a.min(b), "bg={bg}, ink={ink}, accent={fg}");
+            }
+        }
+    }
+}
+
 impl Writer {
     /// Writes an ASCII byte to the buffer.
     ///
@@ -239,7 +280,7 @@ impl Writer {
 
     fn prompt(&mut self) {
         let previous_color = self.color_code;
-        self.color_code = ColorCode::new(Color::LightCyan, Color::Black);
+        self.color_code = self.color_code.accent(false);
         self.write_string("os> ");
         self.color_code = previous_color;
     }
@@ -394,6 +435,21 @@ pub(crate) fn clear_screen() {
     });
 }
 
+pub(crate) fn set_terminal_color(attr: u8) {
+    x86_64::instructions::interrupts::without_interrupts(|| WRITER.lock().color_code = ColorCode(attr));
+}
+
+pub(crate) fn error_line(text: &str) {
+    x86_64::instructions::interrupts::without_interrupts(|| {
+        let mut writer = WRITER.lock();
+        let normal = writer.color_code;
+        writer.color_code = writer.color_code.accent(true);
+        writer.write_string(text);
+        writer.color_code = normal;
+        writer.new_line();
+    });
+}
+
 /// Writes the console prompt in its own color.
 pub(crate) fn prompt() {
     use x86_64::instructions::interrupts;
@@ -433,7 +489,7 @@ fn test_prompt_writes_four_cells_and_restores_writer_color() {
                 writer.buffer.chars[row][col].read(),
                 ScreenChar {
                     ascii_character: byte,
-                    color_code: ColorCode(0x0b),
+                    color_code: ColorCode(0x1b), // Original blue background is preserved.
                 },
             );
         }

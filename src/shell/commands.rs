@@ -32,6 +32,8 @@ pub(super) const GROUPS: &[&[Command]] = &[
     &[
         command("calc", "calc EXPR", "Evaluate a two-operand expression (up to 24 characters)."),
         command("menu", "menu", "Return to the desktop menu."),
+        command("color", "color [BGFG]", "Set a terminal palette or restore the original colors."),
+        command("neofetch", "neofetch", "Show the system summary and display mode."),
     ],
 ];
 
@@ -39,7 +41,7 @@ pub(super) fn all() -> impl Iterator<Item = &'static Command> {
     GROUPS.iter().flat_map(|group| group.iter())
 }
 
-pub(super) fn help(topic: &str, mut emit: impl FnMut(&str)) {
+pub(super) fn help(topic: &str, mut emit: impl FnMut(&str)) -> Result<(), &'static str> {
     if topic.is_empty() {
         for group in GROUPS {
             let mut row = Line::new();
@@ -57,13 +59,14 @@ pub(super) fn help(topic: &str, mut emit: impl FnMut(&str)) {
             emit(row.as_str());
         }
     } else if topic.contains(' ') {
-        emit("Usage: help [name]");
+        return Err("Usage: help [name]");
     } else if let Some(cmd) = all().find(|c| c.name == topic) {
         emit(cmd.syntax);
         emit(cmd.description);
     } else {
-        emit("Unknown help topic. Type help.");
+        return Err("Unknown help topic. Type help.");
     }
+    Ok(())
 }
 
 // This kernel has an x86_64 build target; do not infer host architecture.

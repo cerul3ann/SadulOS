@@ -1,4 +1,5 @@
 mod commands;
+mod style;
 
 use crate::stats::MemoryStats;
 
@@ -112,6 +113,8 @@ enum Output<'a> {
     NewLine,
     Prompt,
     TextLine(&'a str),
+    Error(&'a str),
+    Palette(u8),
     Formatted(core::fmt::Arguments<'a>),
     TickLine(u64),
     MemoryLine { regions: usize, bytes: u64, mib: u64 },
@@ -120,7 +123,7 @@ enum Output<'a> {
 
 fn clock_output(command: &str, clock: Option<crate::rtc::Clock>, mut emit: impl for<'a> FnMut(Output<'a>)) {
     match clock {
-        None => emit(Output::TextLine("RTC unavailable")),
+        None => emit(Output::Error("RTC unavailable")),
         Some(c) if command == "date" => emit(Output::Formatted(format_args!("{:04}-{:02}-{:02}", c.year, c.month, c.day))),
         Some(c) => emit(Output::Formatted(format_args!("{:02}:{:02}:{:02}", c.hour, c.minute, c.second))),
     }
@@ -151,6 +154,8 @@ impl Shell {
             Output::NewLine => crate::println!(),
             Output::Prompt => crate::vga_buffer::prompt(),
             Output::TextLine(text) => crate::println!("{}", text),
+            Output::Error(text) => crate::vga_buffer::error_line(text),
+            Output::Palette(attr) => crate::vga_buffer::set_terminal_color(attr),
             Output::Formatted(args) => crate::println!("{}", args),
             Output::TickLine(value) => crate::println!("Ticks: {}", value),
             Output::MemoryLine { regions, bytes, mib } => crate::println!(
@@ -183,34 +188,45 @@ impl Shell {
                     emit(Output::NewLine);
                     match command {
                         "" => {}
-                        "help" => commands::help(argument, |s| emit(Output::TextLine(s))),
+                        "help" => {
+                            if let Err(message) = commands::help(argument, |s| emit(Output::TextLine(s))) {
+                                emit(Output::Error(message));
+                            }
+                        }
+                        "color" => match style::parse(argument) {
+                            Some(attr) => emit(Output::Palette(attr)),
+                            None => emit(Output::Error("Usage: color [BGFG] (different colors, BG 0-7)")),
+                        },
                         "ver" if argument.is_empty() => emit(Output::TextLine(commands::VERSION)),
-                        "ver" => emit(Output::TextLine("Usage: ver")),
+                        "ver" => emit(Output::Error("Usage: ver")),
                         "history" => {
                             for entry in self.history.iter() {
                                 emit(Output::TextLine(entry));
                             }
                         }
-                        "menu" => emit(Output::TextLine("Usage: menu")),
+                        "menu" => emit(Output::Error("Usage: menu")),
                         "calc" => match calculate(argument) {
                             Ok(value) => emit(Output::Formatted(format_args!("Result: {}", value))),
-                            Err(message) => emit(Output::TextLine(message)),
+                            Err(message) => emit(Output::Error(message)),
                         },
                         "echo" => emit(Output::TextLine(argument)),
                         "uptime" if argument.is_empty() => {
                             let uptime = crate::uptime::Uptime::from_ticks(crate::interrupts::ticks());
                             emit(Output::Formatted(format_args!("{}", uptime)));
                         }
-                        "uptime" => emit(Output::TextLine("Usage: uptime")),
+                        "uptime" => emit(Output::Error("Usage: uptime")),
                         "ticks" => emit(Output::TickLine(crate::interrupts::ticks())),
                         "mem" => emit(memory_line(&self.memory_stats)),
                         "date" | "time" if argument.is_empty() => {
                             clock_output(command, crate::rtc::read(), &mut emit);
                         }
-                        "date" => emit(Output::TextLine("Usage: date")),
-                        "time" => emit(Output::TextLine("Usage: time")),
-                        "cpu" | "sysinfo" if argument.is_empty() => {
-                            let summary = command == "sysinfo";
+                        "date" => emit(Output::Error("Usage: date")),
+                        "time" => emit(Output::Error("Usage: time")),
+                        "cpu" | "sysinfo" | "neofetch" if argument.is_empty() => {
+                            let summary = command != "cpu";
+                            if command == "neofetch" {
+                                for line in style::LOGO { emit(Output::TextLine(line)); }
+                            }
                             if summary { emit(Output::TextLine(commands::VERSION)); }
                             crate::cpu::CpuInfo::read().report(|args| emit(Output::Formatted(args)));
                             if summary {
@@ -218,15 +234,17 @@ impl Shell {
                                 emit(Output::Formatted(format_args!("Uptime: {}", up)));
                                 emit(memory_line(&self.memory_stats));
                             }
+                            if command == "neofetch" { emit(Output::TextLine("Display: VGA 80x25")); }
                         }
-                        "cpu" => emit(Output::TextLine("Usage: cpu")),
-                        "sysinfo" => emit(Output::TextLine("Usage: sysinfo")),
+                        "neofetch" => emit(Output::Error("Usage: neofetch")),
+                        "cpu" => emit(Output::Error("Usage: cpu")),
+                        "sysinfo" => emit(Output::Error("Usage: sysinfo")),
                         "about" => {
                             emit(Output::TextLine(
                                 "SadulOS | Based on Phil Opp's Writing an OS in Rust",
                             ));
                         }
-                        _ => emit(Output::TextLine("Unknown command. Try help.")),
+                        _ => emit(Output::Error("Unknown command. Try help.")),
                     }
                 }
                 self.line.clear();
@@ -261,6 +279,7 @@ mod tests {
         NewLine,
         Prompt,
         TextLine,
+        Palette,
         Formatted,
         TickLine(u64),
         MemoryLine { regions: usize, bytes: u64, mib: u64 },
@@ -324,7 +343,8 @@ mod tests {
                         self.column = 4;
                         Event::Prompt
                     }
-                    Output::TextLine(text) => {
+                    Output::Palette(_) => Event::Palette,
+                    Output::TextLine(text) | Output::Error(text) => {
                         self.last_line_len = text.len();
                         self.last_line[..text.len()].copy_from_slice(text.as_bytes());
                         self.row.fill(b' ');
@@ -372,7 +392,7 @@ mod tests {
                 assert_eq!(stage, 0);
                 stage = 1;
             }
-            Output::TextLine(line) => {
+            Output::TextLine(line) | Output::Error(line) => {
                 assert_eq!(stage, 1);
                 assert_eq!(Some(line), rows.next());
             }
@@ -615,7 +635,7 @@ mod tests {
     fn shell_commands_report_only_supported_commands_and_preserve_arguments() {
         let mut shell = Shell::new(TEST_MEMORY);
         let mut output = TestOutput::new();
-        assert_text_rows(&mut shell, "help", &["help echo clear about ticks mem history", "ver uptime cpu sysinfo date time", "calc menu"]);
+        assert_text_rows(&mut shell, "help", &["help echo clear about ticks mem history", "ver uptime cpu sysinfo date time", "calc menu color neofetch"]);
         output.submit(&mut shell, "echo  one  two");
         assert_eq!(output.last_response(), b"one  two");
         output.submit(&mut shell, "about");
@@ -640,6 +660,15 @@ mod tests {
             for b in b"help ".iter().copied().chain(cmd.name.bytes()) { assert!(request.push(b)); }
             assert_text_rows(&mut shell, request.as_str(), &[cmd.syntax, cmd.description]);
         }
+    }
+
+    #[test_case]
+    fn color_and_neofetch_reject_invalid_arguments() {
+        let mut shell = Shell::new(TEST_MEMORY);
+        for bad in ["color 00", "color 77", "color gg", "color 8a", "color 00f", "color 0A x"] {
+            assert_text_rows(&mut shell, bad, &["Usage: color [BGFG] (different colors, BG 0-7)"]);
+        }
+        assert_text_rows(&mut shell, "neofetch x", &["Usage: neofetch"]);
     }
 
     #[test_case]
@@ -680,7 +709,7 @@ mod tests {
         for name in ["date", "time"] {
             let mut rows = 0;
             super::clock_output(name, None, |ev| {
-                assert!(matches!(ev, Output::TextLine("RTC unavailable"))); rows += 1;
+                assert!(matches!(ev, Output::Error("RTC unavailable"))); rows += 1;
             });
             assert_eq!(rows, 1);
         }
