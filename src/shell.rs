@@ -8,6 +8,7 @@ pub(crate) const BANNER: &str = "SadulOS | Type help for commands";
 const LINE_CAPACITY: usize = 72;
 const BYTES_PER_MIB: u64 = 1_048_576;
 
+#[derive(Clone)]
 pub(crate) struct Line {
     bytes: [u8; LINE_CAPACITY],
     len: usize,
@@ -22,20 +23,28 @@ impl Line {
     }
 
     pub(crate) fn push(&mut self, byte: u8) -> bool {
-        if self.len == self.bytes.len() || !(b' '..=b'~').contains(&byte) {
+        self.insert(self.len, byte)
+    }
+
+    fn insert(&mut self, at: usize, byte: u8) -> bool {
+        if at > self.len || self.len == self.bytes.len() || !(b' '..=b'~').contains(&byte) {
             return false;
         }
 
-        self.bytes[self.len] = byte;
+        self.bytes.copy_within(at..self.len, at + 1);
+        self.bytes[at] = byte;
         self.len += 1;
         true
     }
 
+    #[cfg(test)]
     pub(crate) fn pop(&mut self) -> bool {
-        if self.len == 0 {
-            return false;
-        }
+        self.remove_before(self.len)
+    }
 
+    fn remove_before(&mut self, at: usize) -> bool {
+        if at == 0 || at > self.len { return false; }
+        self.bytes.copy_within(at..self.len, at - 1);
         self.len -= 1;
         true
     }
@@ -95,12 +104,17 @@ impl History {
 
 pub(crate) struct Shell {
     line: Line,
+    cursor: usize,
+    browsing: usize, // 0 = draft, 1 = newest entry
+    draft: Option<(Line, usize)>,
     memory_stats: MemoryStats,
     history: History,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Action { Stay, Menu }
+#[derive(Clone, Copy)]
+pub(crate) enum EditKey { Left, Right, Up, Down, Tab }
 
 fn calculate(arg: &str) -> Result<i32, &'static str> {
     if arg.len() > 24 { return Err("Expression exceeds 24 characters"); }
@@ -137,6 +151,7 @@ impl Shell {
     pub(crate) const fn new(memory_stats: MemoryStats) -> Self {
         Self {
             line: Line::new(),
+            cursor: 0, browsing: 0, draft: None,
             memory_stats,
             history: History::new(),
         }
@@ -145,10 +160,88 @@ impl Shell {
     /// Discard an unfinished line without touching submitted command history.
     pub(crate) fn cancel_input(&mut self) {
         self.line.clear();
+        self.cursor = 0;
+        self.browsing = 0;
+        self.draft = None;
+    }
+
+    pub(crate) fn redraw(&self) {
+        crate::vga_buffer::input_line(self.line.as_str(), self.cursor, true);
+    }
+
+    fn move_cursor(&mut self, key: EditKey) {
+        match key {
+            EditKey::Left => self.cursor = self.cursor.saturating_sub(1),
+            EditKey::Right => self.cursor = (self.cursor+1).min(self.line.len),
+            EditKey::Up | EditKey::Down => {
+                match key {
+                    EditKey::Up if self.browsing < self.history.len => {
+                        if self.browsing == 0 { self.draft = Some((self.line.clone(), self.cursor)); }
+                        self.browsing += 1;
+                    }
+                    EditKey::Down if self.browsing > 0 => self.browsing -= 1,
+                    _ => return,
+                }
+                if self.browsing == 0 {
+                    if let Some((line,pos)) = self.draft.take() { self.line=line; self.cursor=pos; }
+                } else {
+                    let i=(self.history.next+HISTORY_CAPACITY-self.browsing)%HISTORY_CAPACITY;
+                    self.line=self.history.entries[i].clone(); self.cursor=self.line.len;
+                }
+            }
+            EditKey::Tab => {}
+        }
+    }
+
+    fn complete(&mut self, mut suggest: impl FnMut(&str)) {
+        let copy = self.line.clone();
+        let text = copy.as_str();
+        let start = text.len() - text.trim_start_matches(' ').len();
+        let end = text[start..].find(' ').map_or(copy.len, |n| start+n);
+        if self.cursor < start || self.cursor > end { return; }
+        let prefix=&text[start..self.cursor];
+        let tail=&text[self.cursor..end];
+        let matches=|| commands::all().filter(|cmd| {
+            cmd.name.strip_prefix(prefix).is_some_and(|rest| rest.ends_with(tail))
+        });
+        let mut it=matches();
+        let Some(first)=it.next() else { return };
+        if it.next().is_none() {
+            let extra=&first.name[prefix.len()..first.name.len()-tail.len()];
+            if copy.len+extra.len() > LINE_CAPACITY { return; }
+            for b in extra.bytes() { self.line.insert(self.cursor,b); self.cursor+=1; }
+        } else {
+            // One line per group of matching names; keep both draft and cursor.
+            let mut row=Line::new();
+            for cmd in matches() {
+                if row.len>0 {
+                    if row.len+1+cmd.name.len()>LINE_CAPACITY { suggest(row.as_str());row.clear(); }
+                    else { row.push(b' '); }
+                }
+                for b in cmd.name.bytes() { row.push(b); }
+            }
+            if row.len>0 { suggest(row.as_str()); }
+        }
+    }
+
+    pub(crate) fn edit(&mut self, key: EditKey) {
+        if matches!(key,EditKey::Tab) {
+            crate::vga_buffer::input_line(self.line.as_str(), self.cursor, false);
+            let mut shown=false;
+            self.complete(|row| {
+                if !shown { crate::println!(); shown=true; }
+                crate::println!("{}",row);
+            });
+            if shown { crate::vga_buffer::prompt(); }
+        } else { self.move_cursor(key); }
+        self.redraw();
     }
 
     pub(crate) fn on_char(&mut self, character: char) -> Action {
-        self.handle_char(character, |output| match output {
+        if matches!(character, '\r' | '\n') {
+            crate::vga_buffer::input_line(self.line.as_str(), self.cursor, false);
+        }
+        let action = self.handle_char(character, |output| match output {
             Output::Echo(byte) => crate::print!("{}", char::from(byte)),
             Output::Erase => crate::vga_buffer::erase_last(),
             Output::NewLine => crate::println!(),
@@ -163,13 +256,16 @@ impl Shell {
                 regions, bytes, mib
             ),
             Output::ClearScreen => crate::vga_buffer::clear_screen(),
-        })
+        });
+        if action == Action::Stay { self.redraw(); }
+        action
     }
 
     fn handle_char(&mut self, character: char, mut emit: impl for<'a> FnMut(Output<'a>)) -> Action {
         match character {
             '\x08' => {
-                if self.line.pop() {
+                if self.line.remove_before(self.cursor) {
+                    self.cursor -= 1;
                     emit(Output::Erase);
                 }
             }
@@ -179,7 +275,7 @@ impl Shell {
                     self.history.record(&self.line);
                 }
                 if command == "menu" && argument.is_empty() {
-                    self.line.clear();
+                    self.cancel_input();
                     return Action::Menu; // The router draws the menu; no terminal prompt.
                 }
                 if command == "clear" {
@@ -247,12 +343,13 @@ impl Shell {
                         _ => emit(Output::Error("Unknown command. Try help.")),
                     }
                 }
-                self.line.clear();
+                self.cancel_input();
                 emit(Output::Prompt);
             }
             ' '..='~' => {
                 let byte = character as u8;
-                if self.line.push(byte) {
+                if self.line.insert(self.cursor, byte) {
+                    self.cursor += 1;
                     emit(Output::Echo(byte));
                 }
             }
@@ -660,6 +757,48 @@ mod tests {
             for b in b"help ".iter().copied().chain(cmd.name.bytes()) { assert!(request.push(b)); }
             assert_text_rows(&mut shell, request.as_str(), &[cmd.syntax, cmd.description]);
         }
+    }
+
+    #[test_case]
+    fn editor_history_restores_draft_position_and_only_enter_records() {
+        use super::EditKey::*;
+        let mut s=Shell::new(TEST_MEMORY);
+        for cmd in ["a","b","c","d","e","f","g","h","i"] { submit_without_capture(&mut s,cmd); }
+        for c in "draft".chars() { s.handle_char(c, |_| {}); }
+        s.move_cursor(Left); s.move_cursor(Left);
+        for expected in ["i","h","g","f","e","d","c","b","b"] {
+            s.move_cursor(Up); assert_eq!(s.line.as_str(),expected);
+        }
+        for _ in 0..8 { s.move_cursor(Down); }
+        assert_eq!((s.line.as_str(),s.cursor),("draft",3));
+        s.move_cursor(Up);s.handle_char('x', |_| {});
+        assert_eq!(s.history.iter().last(),Some("i"));
+        s.handle_char('\n', |_| {});assert_eq!(s.history.iter().last(),Some("ix"));
+        s.move_cursor(Up);s.cancel_input();s.move_cursor(Down);
+        assert!(s.line.as_str().is_empty() && s.cursor==0);
+    }
+
+    #[test_case]
+    fn editor_bounds_and_completion_preserve_suffix_and_draft() {
+        use super::EditKey::*;
+        let mut s=Shell::new(TEST_MEMORY);
+        for c in "ec tail".chars() {s.handle_char(c, |_| {});}
+        for _ in 0..5 {s.move_cursor(Left);}
+        s.complete(|_|panic!("one match"));assert_eq!(s.line.as_str(),"echo tail");
+        for _ in 0..20 {s.move_cursor(Left);} assert_eq!(s.cursor,0);
+        s.handle_char('\x08', |_| panic!("nothing to erase"));assert_eq!(s.line.as_str(),"echo tail");
+        for _ in 0..20 {s.move_cursor(Right);} assert_eq!(s.cursor,9);
+        s.complete(|_|panic!("argument must not complete"));assert_eq!(s.line.as_str(),"echo tail");
+        s.cancel_input();s.handle_char('c', |_| {});
+        let mut rows=0;s.complete(|r| {assert_eq!(r,"clear cpu calc color"); rows+=1;});
+        assert_eq!((s.line.as_str(),s.cursor,rows),("c",1,1));
+        s.cancel_input();s.handle_char('z', |_| {});s.complete(|_|panic!("no matches"));
+        assert_eq!((s.line.as_str(),s.cursor),("z",1));
+        s.cancel_input();for c in "n ".chars().chain(core::iter::repeat_n('x',70)) {s.handle_char(c, |_| {});}
+        for _ in 0..71 {s.move_cursor(Left);}assert_eq!((s.cursor,s.line.len),(1,72));
+        s.complete(|_|panic!("no room")); s.handle_char('b', |_|panic!("full"));
+        assert_eq!((s.cursor,s.line.len,s.line.as_str().as_bytes()[0]),(1,72,b'n'));
+        s.handle_char('\x08', |_| {});assert_eq!((s.cursor,s.line.len),(0,71));
     }
 
     #[test_case]

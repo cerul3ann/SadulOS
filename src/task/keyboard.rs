@@ -1,7 +1,7 @@
 use crate::{
     println,
     desktop::{Desktop, MenuKey, Screen},
-    shell::{Action, BANNER, Shell},
+    shell::{Action, BANNER, EditKey, Shell},
     stats::MemoryStats,
     vga_buffer,
 };
@@ -99,12 +99,19 @@ fn route(key: DecodedKey, desktop: &mut Desktop, shell: &mut Shell) {
                     vga_buffer::clear_screen();
                     println!("{}", BANNER);
                     vga_buffer::prompt();
+                    shell.redraw();
                 }
             }
         }
         Screen::Terminal => {
-            if let Unicode(ch) = key {
-                if shell.on_char(ch) == Action::Menu { return_to_menu(desktop, shell); }
+            match key {
+                RawKey(KeyCode::ArrowLeft) => shell.edit(EditKey::Left),
+                RawKey(KeyCode::ArrowRight) => shell.edit(EditKey::Right),
+                RawKey(KeyCode::ArrowUp) => shell.edit(EditKey::Up),
+                RawKey(KeyCode::ArrowDown) => shell.edit(EditKey::Down),
+                Unicode('\t') | RawKey(KeyCode::Tab) => shell.edit(EditKey::Tab),
+                Unicode(ch) if shell.on_char(ch) == Action::Menu => return_to_menu(desktop, shell),
+                _ => {}
             }
         }
         Screen::Calculator => {
@@ -151,6 +158,26 @@ mod tests {
             }
         }
         assert_eq!(seen, expected.len());
+    }
+
+    #[test_case]
+    fn ps2_left_inserts_in_middle_instead_of_appending() {
+        use DecodedKey::{RawKey, Unicode};
+        let memory = MemoryStats { regions: 0, bytes: 0 };
+        let mut d=Desktop::new(memory);
+        let mut shell=Shell::new(memory);
+        route(Unicode('\n'), &mut d, &mut shell);
+        for c in "echo ac".chars() { route(Unicode(c), &mut d, &mut shell); }
+        route(RawKey(KeyCode::ArrowLeft), &mut d, &mut shell);
+        route(Unicode('b'), &mut d, &mut shell);
+        route(Unicode('\n'), &mut d, &mut shell);
+        // The bootloader maps the VGA aperture at 0xb8000. Row 23 and columns
+        // 0..4 lie inside 80x25; u8 reads need only byte alignment. IRQ0 and
+        // IRQ1 do not write VGA, so the checked guest bytes stay stable.
+        for (x,expected) in b"abc ".iter().enumerate() {
+            let at=(0xb8000+2*(23*80+x)) as *const u8;
+            assert_eq!(unsafe { core::ptr::read_volatile(at) }, *expected);
+        }
     }
 
     #[test_case]

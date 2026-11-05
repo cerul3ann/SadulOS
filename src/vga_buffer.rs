@@ -435,6 +435,23 @@ pub(crate) fn clear_screen() {
     });
 }
 
+/// Redraw only the input cells (never the four prompt cells), without wrapping.
+pub(crate) fn input_line(text: &str, pos: usize, marker: bool) {
+    x86_64::instructions::interrupts::without_interrupts(|| {
+        let mut w=WRITER.lock();
+        let normal=w.color_code;
+        let caret=if normal.0 >> 4 == 7 { ColorCode(0x1f) } else { ColorCode(0x70) };
+        let row=BUFFER_HEIGHT-1;
+        for x in 4..BUFFER_WIDTH {
+            let i=x-4;
+            let byte=text.as_bytes().get(i).copied().unwrap_or(b' ');
+            w.buffer.chars[row][x].write(ScreenChar {ascii_character:byte,
+                color_code:if marker && i==pos {caret} else {normal}});
+        }
+        w.column_position=4+if marker {pos} else {text.len()};
+    });
+}
+
 pub(crate) fn set_terminal_color(attr: u8) {
     x86_64::instructions::interrupts::without_interrupts(|| WRITER.lock().color_code = ColorCode(attr));
 }
