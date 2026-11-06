@@ -35,6 +35,10 @@ pub(super) const GROUPS: &[&[Command]] = &[
         command("color", "color [BGFG]", "Set a terminal palette or restore the original colors."),
         command("neofetch", "neofetch", "Show the system summary and display mode."),
     ],
+    &[
+        command("reboot", "reboot", "Restart the guest (qemu-power profile only)."),
+        command("shutdown", "shutdown", "Shut down the guest (qemu-power profile only)."),
+    ],
 ];
 
 pub(super) fn all() -> impl Iterator<Item = &'static Command> {

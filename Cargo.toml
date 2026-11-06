@@ -12,6 +12,10 @@ harness = false
 name = "stack_overflow"
 harness = false
 
+[features]
+default = []
+qemu-power = []
+
 [dependencies]
 bootloader = { version = "0.9", features = ["map_physical_memory"] }
 volatile = "0.2.6"

@@ -129,6 +129,7 @@ enum Output<'a> {
     TextLine(&'a str),
     Error(&'a str),
     Palette(u8),
+    Power(crate::power::Request),
     Formatted(core::fmt::Arguments<'a>),
     TickLine(u64),
     MemoryLine { regions: usize, bytes: u64, mib: u64 },
@@ -249,6 +250,7 @@ impl Shell {
             Output::TextLine(text) => crate::println!("{}", text),
             Output::Error(text) => crate::vga_buffer::error_line(text),
             Output::Palette(attr) => crate::vga_buffer::set_terminal_color(attr),
+            Output::Power(request) => crate::vga_buffer::error_line(crate::power::perform(request)),
             Output::Formatted(args) => crate::println!("{}", args),
             Output::TickLine(value) => crate::println!("Ticks: {}", value),
             Output::MemoryLine { regions, bytes, mib } => crate::println!(
@@ -301,6 +303,10 @@ impl Shell {
                             }
                         }
                         "menu" => emit(Output::Error("Usage: menu")),
+                        "reboot" if argument.is_empty() => emit(Output::Power(crate::power::Request::Reboot)),
+                        "shutdown" if argument.is_empty() => emit(Output::Power(crate::power::Request::Shutdown)),
+                        "reboot" => emit(Output::Error("Usage: reboot")),
+                        "shutdown" => emit(Output::Error("Usage: shutdown")),
                         "calc" => match calculate(argument) {
                             Ok(value) => emit(Output::Formatted(format_args!("Result: {}", value))),
                             Err(message) => emit(Output::Error(message)),
@@ -377,6 +383,7 @@ mod tests {
         Prompt,
         TextLine,
         Palette,
+        Power,
         Formatted,
         TickLine(u64),
         MemoryLine { regions: usize, bytes: u64, mib: u64 },
@@ -441,6 +448,7 @@ mod tests {
                         Event::Prompt
                     }
                     Output::Palette(_) => Event::Palette,
+                    Output::Power(_) => Event::Power,
                     Output::TextLine(text) | Output::Error(text) => {
                         self.last_line_len = text.len();
                         self.last_line[..text.len()].copy_from_slice(text.as_bytes());
@@ -732,7 +740,7 @@ mod tests {
     fn shell_commands_report_only_supported_commands_and_preserve_arguments() {
         let mut shell = Shell::new(TEST_MEMORY);
         let mut output = TestOutput::new();
-        assert_text_rows(&mut shell, "help", &["help echo clear about ticks mem history", "ver uptime cpu sysinfo date time", "calc menu color neofetch"]);
+        assert_text_rows(&mut shell, "help", &["help echo clear about ticks mem history", "ver uptime cpu sysinfo date time", "calc menu color neofetch", "reboot shutdown"]);
         output.submit(&mut shell, "echo  one  two");
         assert_eq!(output.last_response(), b"one  two");
         output.submit(&mut shell, "about");
@@ -799,6 +807,22 @@ mod tests {
         s.complete(|_|panic!("no room")); s.handle_char('b', |_|panic!("full"));
         assert_eq!((s.cursor,s.line.len,s.line.as_str().as_bytes()[0]),(1,72,b'n'));
         s.handle_char('\x08', |_| {});assert_eq!((s.cursor,s.line.len),(0,71));
+    }
+
+    #[test_case]
+    fn power_rejects_arguments_without_dispatch_or_port_access() {
+        let mut shell = Shell::new(TEST_MEMORY);
+        assert_text_rows(&mut shell, "reboot x", &["Usage: reboot"]);
+        assert_text_rows(&mut shell, "shutdown x", &["Usage: shutdown"]);
+        for (cmd, wanted) in [("reboot",crate::power::Request::Reboot),("shutdown",crate::power::Request::Shutdown)] {
+            let mut observed = None;
+            for ch in cmd.chars().chain(core::iter::once('\n')) {
+                shell.handle_char(ch, |event| if let Output::Power(req) = event {
+                    assert!(observed.replace(req).is_none());
+                });
+            }
+            assert_eq!(observed,Some(wanted)); // Observe intent only, never perform it here.
+        }
     }
 
     #[test_case]
