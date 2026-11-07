@@ -35,7 +35,7 @@ Terminal → ver → neofetch → help calc → calc 6*7 → color 0A → uptime
 | [OS-41 · Добавить color и neofetch](OS-41_TERMINAL_STYLE.md) | OS-40 | DONE | [Протокол](CHECKS.md#os-41) |
 | [OS-42 · Добавить навигацию по строке и истории](OS-42_LINE_EDITOR.md) | OS-41 | DONE | [Протокол](CHECKS.md#os-42) |
 | [OS-43 · Добавить reboot и shutdown для QEMU](OS-43_VM_POWER.md) | OS-42 | DONE | [Протокол](CHECKS.md#os-43) |
-| [OS-44 · Проверить и выпустить терминал](OS-44_TERMINAL_RELEASE.md) | OS-43 | TODO | — |
+| [OS-44 · Проверить и выпустить терминал](OS-44_TERMINAL_RELEASE.md) | OS-43 | DONE | [Протокол](CHECKS.md#os-44) |
 
 ## Порядок приёмки
 
