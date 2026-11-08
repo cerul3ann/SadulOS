@@ -109,6 +109,7 @@ pub(crate) struct Shell {
     draft: Option<(Line, usize)>,
     memory_stats: MemoryStats,
     history: History,
+    files: crate::ramfs::RamFs,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -149,12 +150,13 @@ fn memory_line(memory: &MemoryStats) -> Output<'static> {
 }
 
 impl Shell {
-    pub(crate) const fn new(memory_stats: MemoryStats) -> Self {
+    pub(crate) fn new(memory_stats: MemoryStats) -> Self {
         Self {
             line: Line::new(),
             cursor: 0, browsing: 0, draft: None,
             memory_stats,
             history: History::new(),
+            files: crate::ramfs::RamFs::new(),
         }
     }
 

@@ -18,6 +18,7 @@ pub mod gdt;
 pub mod interrupts;
 pub mod memory;
 pub(crate) mod power;
+pub(crate) mod ramfs;
 pub(crate) mod rtc;
 pub mod serial;
 pub(crate) mod shell;
@@ -92,8 +93,14 @@ entry_point!(test_kernel_main);
 
 /// Entry point for `cargo xtest`
 #[cfg(test)]
-fn test_kernel_main(_boot_info: &'static BootInfo) -> ! {
+fn test_kernel_main(boot_info: &'static BootInfo) -> ! {
     init();
+    // The test bootloader supplies the physical mapping and a valid map of
+    // unused frames. This single bootstrap owns the mapper and frame allocator.
+    let offset = x86_64::VirtAddr::new(boot_info.physical_memory_offset);
+    let mut mapper = unsafe { memory::init(offset) };
+    let mut frames = unsafe { memory::BootInfoFrameAllocator::init(&boot_info.memory_map) };
+    allocator::init_heap(&mut mapper, &mut frames).expect("test heap initialization failed");
     test_main();
     hlt_loop();
 }
