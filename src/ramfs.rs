@@ -1,4 +1,6 @@
 //! Flat RAM-only storage. Only the occupied prefix of the reserved table is live.
+mod name;
+use name::Name;
 use alloc::vec::Vec;
 
 const FILE_LIMIT: usize = 16;
@@ -6,15 +8,30 @@ const CONTENT_LIMIT: usize = 512;
 const NAME_LIMIT: usize = 24;
 
 struct File {
-    name: [u8; NAME_LIMIT],
-    name_len: u8,
+    name: Name,
     data: [u8; CONTENT_LIMIT],
     len: u16,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Error {
+    InvalidName,
+    NotFound,
+    AlreadyExists,
     Full,
+    TooLarge,
+}
+
+impl Error {
+    pub(crate) fn message(self) -> &'static str {
+        match self {
+            Self::InvalidName => "Invalid name",
+            Self::NotFound => "Not found",
+            Self::AlreadyExists => "Already exists",
+            Self::Full => "Directory full",
+            Self::TooLarge => "File too large",
+        }
+    }
 }
 
 pub(crate) struct RamFs {
@@ -27,13 +44,21 @@ impl RamFs {
         Self { files: Vec::with_capacity(FILE_LIMIT) }
     }
 
-    fn push_empty(&mut self) -> Result<&mut File, Error> {
-        if self.files.len() >= FILE_LIMIT {
-            return Err(Error::Full);
-        }
-        let index = self.files.len();
+    fn find(&self, name: &Name) -> Result<usize, Error> {
+        self.files.iter().position(|f| f.name == *name).ok_or(Error::NotFound)
+    }
+
+    fn vacant(&self, name: &Name) -> Result<usize, Error> {
+        if self.find(name).is_ok() { return Err(Error::AlreadyExists); }
+        if self.files.len() >= FILE_LIMIT { return Err(Error::Full); }
+        Ok(self.files.len())
+    }
+
+    fn push_empty(&mut self, text: &str) -> Result<&mut File, Error> {
+        let name = Name::parse(text)?;
+        let index = self.vacant(&name)?;
         self.files.push(File {
-            name: [0; NAME_LIMIT], name_len: 0,
+            name,
             data: [0; CONTENT_LIMIT], len: 0,
         });
         Ok(&mut self.files[index])
@@ -62,17 +87,17 @@ mod tests {
         let base = fs.files.as_ptr();
         for cycle in 0..4 {
             for i in 0..FILE_LIMIT {
-                let f = fs.push_empty().unwrap();
-                assert_eq!((f.name_len, f.len), (0, 0));
+                let bytes = [b'A' + i as u8];
+                let name = core::str::from_utf8(&bytes).unwrap();
+                let f = fs.push_empty(name).unwrap();
+                assert_eq!((f.name.as_str(), f.len), (name, 0));
                 assert_eq!(f.data[0], 0);
-                f.name[0] = b'A' + i as u8;
-                f.name_len = 1;
                 f.data.fill(i as u8 + cycle);
                 f.len = CONTENT_LIMIT as u16;
             }
-            assert!(matches!(fs.push_empty(), Err(Error::Full)));
+            assert!(matches!(fs.push_empty("Other"), Err(Error::Full)));
             for (i, f) in fs.files.iter().enumerate() {
-                assert_eq!(f.name[0], b'A' + i as u8);
+                assert_eq!(f.name.as_str().as_bytes(), &[b'A' + i as u8]);
                 assert_eq!(f.len as usize, CONTENT_LIMIT);
                 assert!(f.data.iter().all(|&b| b == i as u8 + cycle));
             }
@@ -83,15 +108,40 @@ mod tests {
     }
 
     #[test_case]
+    fn lookup_and_errors_preserve_full_table_and_original_spelling() {
+        let mut fs = RamFs::new();
+        let base = fs.files.as_ptr();
+        fs.push_empty("Note.txt").unwrap().data[0] = 123;
+        assert_eq!(fs.find(&Name::parse("NOTE.TXT").unwrap()), Ok(0));
+        assert_eq!(fs.find(&Name::parse("note.tx").unwrap()), Err(Error::NotFound));
+        for n in 0..15 {
+            let bytes = [b'a' + n];
+            let f = fs.push_empty(core::str::from_utf8(&bytes).unwrap()).unwrap();
+            f.data[0] = n;
+            f.len = 1;
+        }
+        assert!(matches!(fs.push_empty("NOTE.TXT"), Err(Error::AlreadyExists)));
+        assert!(matches!(fs.push_empty("z"), Err(Error::Full)));
+        assert!(matches!(fs.push_empty("bad name"), Err(Error::InvalidName)));
+        assert_eq!(fs.files[0].name.as_str(), "Note.txt");
+        assert_eq!(fs.files[0].data[0], 123);
+        assert!(fs.files[1..].iter().enumerate().all(|(i,f)| f.len == 1 && f.data[0] == i as u8));
+        assert_eq!((fs.files.len(), fs.files.capacity(), fs.files.as_ptr()), (16, 16, base));
+        assert_eq!([Error::InvalidName, Error::NotFound, Error::AlreadyExists, Error::Full,
+                    Error::TooLarge].map(Error::message),
+                   ["Invalid name", "Not found", "Already exists", "Directory full", "File too large"]);
+    }
+
+    #[test_case]
     fn instances_are_independent_and_dropped_storage_is_reusable() {
         let mut a = RamFs::new();
         let mut b = RamFs::new();
         assert_ne!(a.files.as_ptr(), b.files.as_ptr());
-        let af = a.push_empty().unwrap();
+        let af = a.push_empty("a").unwrap();
         af.data[0] = b'A';
         af.len = 1;
         assert!(b.files.is_empty());
-        let bf = b.push_empty().unwrap();
+        let bf = b.push_empty("a").unwrap();
         assert_eq!(bf.len, 0);
         bf.data[0] = b'B';
         bf.len = 1;
@@ -101,7 +151,7 @@ mod tests {
         for _ in 0..32 {
             let mut fresh = RamFs::new();
             assert!(fresh.files.is_empty());
-            assert_eq!(fresh.push_empty().unwrap().len, 0);
+            assert_eq!(fresh.push_empty("a").unwrap().len, 0);
         }
         assert_eq!(b.files[0].data[0], b'B');
     }
