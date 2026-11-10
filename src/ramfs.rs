@@ -44,6 +44,14 @@ impl RamFs {
         Self { files: Vec::with_capacity(FILE_LIMIT) }
     }
 
+    pub(crate) fn touch(&mut self, text: &str) -> Result<(), Error> {
+        self.push_empty(text).map(|_| ())
+    }
+
+    pub(crate) fn entries(&self) -> impl Iterator<Item = (&str, usize)> {
+        self.files.iter().map(|f| (f.name.as_str(), usize::from(f.len)))
+    }
+
     fn find(&self, name: &Name) -> Result<usize, Error> {
         self.files.iter().position(|f| f.name == *name).ok_or(Error::NotFound)
     }
@@ -130,6 +138,15 @@ mod tests {
         assert_eq!([Error::InvalidName, Error::NotFound, Error::AlreadyExists, Error::Full,
                     Error::TooLarge].map(Error::message),
                    ["Invalid name", "Not found", "Already exists", "Directory full", "File too large"]);
+    }
+
+    #[test_case]
+    fn listing_borrows_names_and_actual_lengths_in_slot_order() {
+        let mut fs = RamFs::new();
+        fs.push_empty("Second").unwrap().len = 512;
+        fs.push_empty("First").unwrap().len = 7;
+        assert_eq!(fs.touch("FIRST"), Err(Error::AlreadyExists));
+        assert!(fs.entries().eq([("Second", 512), ("First", 7)]));
     }
 
     #[test_case]

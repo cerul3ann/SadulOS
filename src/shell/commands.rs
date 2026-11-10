@@ -39,6 +39,10 @@ pub(super) const GROUPS: &[&[Command]] = &[
         command("reboot", "reboot", "Restart the guest (qemu-power profile only)."),
         command("shutdown", "shutdown", "Shut down the guest (qemu-power profile only)."),
     ],
+    &[
+        command("dir", "dir", "List RAM file names and sizes, then show totals."),
+        command("touch", "touch NAME", "Create a new, empty RAM file."),
+    ],
 ];
 
 pub(super) fn all() -> impl Iterator<Item = &'static Command> {

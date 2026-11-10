@@ -1,4 +1,5 @@
 mod commands;
+mod files;
 mod style;
 
 use crate::stats::MemoryStats;
@@ -293,6 +294,8 @@ impl Shell {
                                 emit(Output::Error(message));
                             }
                         }
+                        "dir" => files::dir(&self.files, argument, &mut emit),
+                        "touch" => files::touch(&mut self.files, argument, &mut emit),
                         "color" => match style::parse(argument) {
                             Some(attr) => emit(Output::Palette(attr)),
                             None => emit(Output::Error("Usage: color [BGFG] (different colors, BG 0-7)")),
@@ -503,6 +506,11 @@ mod tests {
                 assert_eq!(stage, 1);
                 assert_eq!(Some(line), rows.next());
             }
+            Output::Formatted(args) => {
+                assert_eq!(stage, 1);
+                let text = alloc::fmt::format(args);
+                assert_eq!(Some(text.as_str()), rows.next());
+            }
             Output::Prompt => {
                 assert_eq!(stage, 1);
                 stage = 2;
@@ -512,6 +520,18 @@ mod tests {
         assert_eq!(stage, 2);
         assert!(rows.next().is_none());
         assert_eq!(shell.line.as_str(), "");
+    }
+
+    #[test_case]
+    fn file_commands_create_and_list_without_replacing_duplicates() {
+        let mut shell = Shell::new(TEST_MEMORY);
+        assert_text_rows(&mut shell, "dir", &["Files: 0  Bytes: 0"]);
+        assert_text_rows(&mut shell, "touch", &["Usage: touch NAME"]);
+        assert_text_rows(&mut shell, "touch one two", &["Usage: touch NAME"]);
+        assert_text_rows(&mut shell, "dir extra", &["Usage: dir"]);
+        assert_text_rows(&mut shell, "touch Test.txt", &["Created"]);
+        assert_text_rows(&mut shell, "touch TEST.TXT", &["Already exists"]);
+        assert_text_rows(&mut shell, "dir", &["Test.txt  0 bytes", "Files: 1  Bytes: 0"]);
     }
 
     #[test_case]
@@ -742,7 +762,7 @@ mod tests {
     fn shell_commands_report_only_supported_commands_and_preserve_arguments() {
         let mut shell = Shell::new(TEST_MEMORY);
         let mut output = TestOutput::new();
-        assert_text_rows(&mut shell, "help", &["help echo clear about ticks mem history", "ver uptime cpu sysinfo date time", "calc menu color neofetch", "reboot shutdown"]);
+        assert_text_rows(&mut shell, "help", &["help echo clear about ticks mem history", "ver uptime cpu sysinfo date time", "calc menu color neofetch", "reboot shutdown", "dir touch"]);
         output.submit(&mut shell, "echo  one  two");
         assert_eq!(output.last_response(), b"one  two");
         output.submit(&mut shell, "about");
