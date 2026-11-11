@@ -20,6 +20,7 @@ pub(crate) enum Error {
     AlreadyExists,
     Full,
     TooLarge,
+    InvalidText,
 }
 
 impl Error {
@@ -30,6 +31,7 @@ impl Error {
             Self::AlreadyExists => "Already exists",
             Self::Full => "Directory full",
             Self::TooLarge => "File too large",
+            Self::InvalidText => "Invalid text",
         }
     }
 }
@@ -46,6 +48,24 @@ impl RamFs {
 
     pub(crate) fn touch(&mut self, text: &str) -> Result<(), Error> {
         self.push_empty(text).map(|_| ())
+    }
+
+    pub(crate) fn write(&mut self, name: &str, text: &str) -> Result<(), Error> {
+        let index = self.find(&Name::parse(name)?)?;
+        let bytes = text.as_bytes();
+        if bytes.len() > CONTENT_LIMIT { return Err(Error::TooLarge); }
+        if !bytes.iter().all(|b| (b' '..=b'~').contains(b)) { return Err(Error::InvalidText); }
+        let file = &mut self.files[index];
+        file.data[..bytes.len()].copy_from_slice(bytes);
+        file.len = bytes.len() as u16;
+        Ok(())
+    }
+
+    pub(crate) fn read(&self, name: &str) -> Result<&str, Error> {
+        let index = self.find(&Name::parse(name)?)?;
+        let file = &self.files[index];
+        // Occupied content is written only after checking for printable ASCII.
+        Ok(core::str::from_utf8(&file.data[..usize::from(file.len)]).expect("validated ASCII text"))
     }
 
     pub(crate) fn entries(&self) -> impl Iterator<Item = (&str, usize)> {
@@ -138,6 +158,33 @@ mod tests {
         assert_eq!([Error::InvalidName, Error::NotFound, Error::AlreadyExists, Error::Full,
                     Error::TooLarge].map(Error::message),
                    ["Invalid name", "Not found", "Already exists", "Directory full", "File too large"]);
+    }
+
+    #[test_case]
+    fn text_replacement_checks_bounds_before_changing_either_file() {
+        let mut fs = RamFs::new();
+        fs.touch("A").unwrap();
+        fs.touch("B").unwrap();
+        fs.write("b", "unchanged").unwrap();
+        let base = fs.files.as_ptr();
+        let data = [b'X'; CONTENT_LIMIT + 1];
+        let full = core::str::from_utf8(&data[..CONTENT_LIMIT]).unwrap();
+        fs.write("a", full).unwrap();
+        assert_eq!(fs.write("A", core::str::from_utf8(&data).unwrap()), Err(Error::TooLarge));
+        for invalid in ["bad\t", "a\n", "a\u{7f}", "é"] {
+            assert_eq!(fs.write("a", invalid), Err(Error::InvalidText));
+        }
+        assert_eq!(fs.read("a"), Ok(full));
+        assert_eq!(fs.read("missing"), Err(Error::NotFound));
+        assert_eq!(fs.write("missing", "no"), Err(Error::NotFound));
+        assert!(fs.entries().eq([("A", 512), ("B", 9)]));
+        fs.write("A", " x  y ").unwrap();
+        assert_eq!(fs.read("a"), Ok(" x  y "));
+        fs.write("a", "").unwrap();
+        assert_eq!(fs.read("A"), Ok(""));
+        assert_eq!(fs.read("b"), Ok("unchanged"));
+        assert!(fs.entries().eq([("A", 0), ("B", 9)]));
+        assert_eq!((fs.files.capacity(), fs.files.as_ptr()), (FILE_LIMIT, base));
     }
 
     #[test_case]

@@ -42,6 +42,8 @@ pub(super) const GROUPS: &[&[Command]] = &[
     &[
         command("dir", "dir", "List RAM file names and sizes, then show totals."),
         command("touch", "touch NAME", "Create a new, empty RAM file."),
+        command("write", "write NAME [TEXT]", "Replace the contents of an existing RAM file."),
+        command("type", "type NAME", "Display the text in an existing RAM file."),
     ],
 ];
 

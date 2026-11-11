@@ -296,6 +296,8 @@ impl Shell {
                         }
                         "dir" => files::dir(&self.files, argument, &mut emit),
                         "touch" => files::touch(&mut self.files, argument, &mut emit),
+                        "write" => files::write(&mut self.files, argument, &mut emit),
+                        "type" => files::display(&self.files, argument, &mut emit),
                         "color" => match style::parse(argument) {
                             Some(attr) => emit(Output::Palette(attr)),
                             None => emit(Output::Error("Usage: color [BGFG] (different colors, BG 0-7)")),
@@ -535,6 +537,23 @@ mod tests {
     }
 
     #[test_case]
+    fn shell_writes_reads_replaces_and_clears_text() {
+        let mut shell = Shell::new(TEST_MEMORY);
+        assert_text_rows(&mut shell, "write", &["Usage: write NAME [TEXT]"]);
+        assert_text_rows(&mut shell, "type a b", &["Usage: type NAME"]);
+        assert_text_rows(&mut shell, "write absent x", &["Not found"]);
+        assert_text_rows(&mut shell, "type absent", &["Not found"]);
+        assert_text_rows(&mut shell, "touch hello.txt", &["Created"]);
+        assert_text_rows(&mut shell, "write hello.txt Hello SadulOS!", &["Written"]);
+        assert_text_rows(&mut shell, "dir", &["hello.txt  14 bytes", "Files: 1  Bytes: 14"]);
+        assert_text_rows(&mut shell, "type HELLO.txt", &["Hello SadulOS!"]);
+        assert_text_rows(&mut shell, "write   Hello.txt   a  b    ", &["Written"]);
+        assert_text_rows(&mut shell, "type hello.txt", &["a  b"]);
+        assert_text_rows(&mut shell, "write hello.txt", &["Written"]);
+        assert_text_rows(&mut shell, "type hello.txt", &[""]);
+    }
+
+    #[test_case]
     fn history_caps_nine_commands_to_the_latest_eight() {
         let mut shell = Shell::new(TEST_MEMORY);
         let commands = [
@@ -762,7 +781,7 @@ mod tests {
     fn shell_commands_report_only_supported_commands_and_preserve_arguments() {
         let mut shell = Shell::new(TEST_MEMORY);
         let mut output = TestOutput::new();
-        assert_text_rows(&mut shell, "help", &["help echo clear about ticks mem history", "ver uptime cpu sysinfo date time", "calc menu color neofetch", "reboot shutdown", "dir touch"]);
+        assert_text_rows(&mut shell, "help", &["help echo clear about ticks mem history", "ver uptime cpu sysinfo date time", "calc menu color neofetch", "reboot shutdown", "dir touch write type"]);
         output.submit(&mut shell, "echo  one  two");
         assert_eq!(output.last_response(), b"one  two");
         output.submit(&mut shell, "about");
