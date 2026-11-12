@@ -44,6 +44,8 @@ pub(super) const GROUPS: &[&[Command]] = &[
         command("touch", "touch NAME", "Create a new, empty RAM file."),
         command("write", "write NAME [TEXT]", "Replace the contents of an existing RAM file."),
         command("type", "type NAME", "Display the text in an existing RAM file."),
+        command("del", "del NAME", "Delete one RAM file."),
+        command("rename", "rename OLD NEW", "Rename one RAM file without replacing another."),
     ],
 ];
 

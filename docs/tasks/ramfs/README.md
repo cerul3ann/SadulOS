@@ -44,7 +44,7 @@ type demo.txt
 | [OS-46 · Определить имена файлов и ошибки](OS-46_FILE_NAMES.md) | OS-45 | DONE | [Протокол](CHECKS.md#os-46) |
 | [OS-47 · Добавить dir и touch](OS-47_DIR_TOUCH.md) | OS-46 | DONE | [Протокол](CHECKS.md#os-47) |
 | [OS-48 · Добавить запись и чтение текста](OS-48_WRITE_TYPE.md) | OS-47 | DONE | [Протокол](CHECKS.md#os-48) |
-| [OS-49 · Добавить удаление и переименование](OS-49_DELETE_RENAME.md) | OS-48 | TODO | — |
+| [OS-49 · Добавить удаление и переименование](OS-49_DELETE_RENAME.md) | OS-48 | DONE | [Протокол](CHECKS.md#os-49) |
 | [OS-50 · Реализовать независимое копирование](OS-50_FILE_COPY.md) | OS-49 | TODO | — |
 | [OS-51 · Проверить сохранность и границы RAMFS](OS-51_RAMFS_REGRESSION.md) | OS-50 | TODO | — |
 | [OS-52 · Подготовить выпуск RAMFS и демонстрацию](OS-52_RAMFS_RELEASE.md) | OS-51 | TODO | — |

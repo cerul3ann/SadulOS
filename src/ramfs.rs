@@ -13,6 +13,13 @@ struct File {
     len: u16,
 }
 
+impl File {
+    fn clear_content(&mut self) {
+        self.data.fill(0);
+        self.len = 0;
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Error {
     InvalidName,
@@ -66,6 +73,26 @@ impl RamFs {
         let file = &self.files[index];
         // Occupied content is written only after checking for printable ASCII.
         Ok(core::str::from_utf8(&file.data[..usize::from(file.len)]).expect("validated ASCII text"))
+    }
+
+    pub(crate) fn rename(&mut self, old: &str, new: &str) -> Result<(), Error> {
+        let old = Name::parse(old)?;
+        let new = Name::parse(new)?;
+        let from = self.find(&old)?;
+        if self.find(&new).is_ok() { return Err(Error::AlreadyExists); }
+        self.files[from].name = new;
+        Ok(())
+    }
+
+    pub(crate) fn delete(&mut self, name: &str) -> Result<(), Error> {
+        let index = self.find(&Name::parse(name)?)?;
+        // Keep the remaining files in order; wipe the whole removed buffer,
+        // including bytes beyond its current length, before releasing the slot.
+        self.files[index..].rotate_left(1);
+        let last = self.files.len() - 1;
+        self.files[last].clear_content();
+        self.files.truncate(last);
+        Ok(())
     }
 
     pub(crate) fn entries(&self) -> impl Iterator<Item = (&str, usize)> {
@@ -185,6 +212,60 @@ mod tests {
         assert_eq!(fs.read("b"), Ok("unchanged"));
         assert!(fs.entries().eq([("A", 0), ("B", 9)]));
         assert_eq!((fs.files.capacity(), fs.files.as_ptr()), (FILE_LIMIT, base));
+    }
+
+    #[test_case]
+    fn full_directory_rename_is_in_place_and_errors_are_atomic() {
+        let mut fs = RamFs::new();
+        let text = [b'~'; CONTENT_LIMIT];
+        for i in 0..FILE_LIMIT {
+            let bytes = [b'a' + i as u8];
+            let name = core::str::from_utf8(&bytes).unwrap();
+            fs.touch(name).unwrap();
+            fs.write(name, if i == 7 { core::str::from_utf8(&text).unwrap() } else { name }).unwrap();
+        }
+        let before = fs.files.iter().map(|f| (alloc::string::String::from(f.name.as_str()), f.data, f.len))
+            .collect::<Vec<_>>();
+        let addr = fs.files[7].data.as_ptr();
+        for (old,new,error) in [("h","h",Error::AlreadyExists), ("H","h",Error::AlreadyExists),
+                                ("h","A",Error::AlreadyExists), ("missing","z",Error::NotFound),
+                                (".bad","z",Error::InvalidName), ("h","bad/",Error::InvalidName)] {
+            assert_eq!(fs.rename(old,new), Err(error));
+        }
+        assert_eq!(fs.delete("*"), Err(Error::InvalidName));
+        assert_eq!(fs.delete("missing"), Err(Error::NotFound));
+        for (f,(name,bytes,len)) in fs.files.iter().zip(&before) {
+            assert_eq!((f.name.as_str(), &f.data, f.len), (name.as_str(), bytes, *len));
+        }
+        fs.rename("H", "New.txt").unwrap();
+        assert_eq!(fs.files.len(), 16);
+        assert_eq!(fs.files[7].data.as_ptr(), addr);
+        assert_eq!(fs.read("H"), Err(Error::NotFound));
+        assert_eq!(fs.read("NEW.TXT").unwrap().as_bytes(), &text);
+        for (i,(f,(name,bytes,len))) in fs.files.iter().zip(&before).enumerate() {
+            assert_eq!(f.name.as_str(), if i == 7 { "New.txt" } else { name.as_str() });
+            assert_eq!((&f.data, f.len), (bytes, *len));
+        }
+    }
+
+    #[test_case]
+    fn deletion_clears_hidden_tail_and_preserves_survivor_order() {
+        let mut fs = RamFs::new();
+        for n in ["A", "B", "C", "D"] { fs.touch(n).unwrap(); fs.write(n,n).unwrap(); }
+        fs.files[1].data.fill(b'x');
+        fs.files[1].clear_content();
+        assert!(fs.files[1].data.iter().all(|&b| b == 0));
+        assert_eq!(fs.files[1].len, 0);
+        fs.write("B", "old").unwrap();
+        fs.delete("b").unwrap();
+        assert!(fs.entries().eq([("A",1),("C",1),("D",1)]));
+        fs.delete("A").unwrap();
+        fs.delete("D").unwrap();
+        assert_eq!(fs.read("C"), Ok("C"));
+        fs.touch("B").unwrap();
+        assert_eq!(fs.read("B"), Ok(""));
+        assert!(fs.files[1].data.iter().all(|&b| b == 0));
+        assert!(fs.entries().eq([("C",1),("B",0)]));
     }
 
     #[test_case]

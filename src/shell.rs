@@ -298,6 +298,8 @@ impl Shell {
                         "touch" => files::touch(&mut self.files, argument, &mut emit),
                         "write" => files::write(&mut self.files, argument, &mut emit),
                         "type" => files::display(&self.files, argument, &mut emit),
+                        "del" => files::delete(&mut self.files, argument, &mut emit),
+                        "rename" => files::rename(&mut self.files, argument, &mut emit),
                         "color" => match style::parse(argument) {
                             Some(attr) => emit(Output::Palette(attr)),
                             None => emit(Output::Error("Usage: color [BGFG] (different colors, BG 0-7)")),
@@ -554,6 +556,25 @@ mod tests {
     }
 
     #[test_case]
+    fn delete_and_rename_validate_arity_and_preserve_files_on_error() {
+        let mut shell = Shell::new(TEST_MEMORY);
+        for cmd in ["del", "del a b"] { assert_text_rows(&mut shell, cmd, &["Usage: del NAME"]); }
+        for cmd in ["rename", "rename a", "rename a b c"] {
+            assert_text_rows(&mut shell, cmd, &["Usage: rename OLD NEW"]);
+        }
+        assert_text_rows(&mut shell, "touch Note", &["Created"]);
+        assert_text_rows(&mut shell, "write note keep", &["Written"]);
+        assert_text_rows(&mut shell, "rename Note NOTE", &["Already exists"]);
+        assert_text_rows(&mut shell, "rename Note .bad", &["Invalid name"]);
+        assert_text_rows(&mut shell, "rename   Note    Spare", &["Renamed"]);
+        assert_text_rows(&mut shell, "type Note", &["Not found"]);
+        assert_text_rows(&mut shell, "type spare", &["keep"]);
+        assert_text_rows(&mut shell, "del Spare", &["Deleted"]);
+        assert_text_rows(&mut shell, "del spare", &["Not found"]);
+        assert_text_rows(&mut shell, "dir", &["Files: 0  Bytes: 0"]);
+    }
+
+    #[test_case]
     fn history_caps_nine_commands_to_the_latest_eight() {
         let mut shell = Shell::new(TEST_MEMORY);
         let commands = [
@@ -781,7 +802,7 @@ mod tests {
     fn shell_commands_report_only_supported_commands_and_preserve_arguments() {
         let mut shell = Shell::new(TEST_MEMORY);
         let mut output = TestOutput::new();
-        assert_text_rows(&mut shell, "help", &["help echo clear about ticks mem history", "ver uptime cpu sysinfo date time", "calc menu color neofetch", "reboot shutdown", "dir touch write type"]);
+        assert_text_rows(&mut shell, "help", &["help echo clear about ticks mem history", "ver uptime cpu sysinfo date time", "calc menu color neofetch", "reboot shutdown", "dir touch write type del rename"]);
         output.submit(&mut shell, "echo  one  two");
         assert_eq!(output.last_response(), b"one  two");
         output.submit(&mut shell, "about");

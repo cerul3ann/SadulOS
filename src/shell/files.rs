@@ -49,3 +49,30 @@ pub(super) fn display(fs: &RamFs, args: &str, emit: &mut impl for<'a> FnMut(Outp
         Err(e) => emit(Output::Error(e.message())),
     }
 }
+
+pub(super) fn delete(fs: &mut RamFs, args: &str, emit: &mut impl for<'a> FnMut(Output<'a>)) {
+    if args.is_empty() || args.contains(' ') {
+        emit(Output::Error("Usage: del NAME"));
+        return;
+    }
+    match fs.delete(args) {
+        Ok(()) => emit(Output::TextLine("Deleted")),
+        Err(e) => emit(Output::Error(e.message())),
+    }
+}
+
+fn pair(args: &str) -> Option<(&str, &str)> {
+    let (a, b) = super::parse(args);
+    if a.is_empty() || b.is_empty() || b.contains(' ') { None } else { Some((a, b)) }
+}
+
+pub(super) fn rename(fs: &mut RamFs, args: &str, emit: &mut impl for<'a> FnMut(Output<'a>)) {
+    let Some((old, new)) = pair(args) else {
+        emit(Output::Error("Usage: rename OLD NEW"));
+        return;
+    };
+    match fs.rename(old, new) {
+        Ok(()) => emit(Output::TextLine("Renamed")),
+        Err(e) => emit(Output::Error(e.message())),
+    }
+}
