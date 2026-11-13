@@ -84,6 +84,20 @@ impl RamFs {
         Ok(())
     }
 
+    pub(crate) fn copy(&mut self, src: &str, dst: &str) -> Result<(), Error> {
+        let src = Name::parse(src)?;
+        let dst = Name::parse(dst)?;
+        let from = self.find(&src)?;
+        let to = self.insert_empty(dst)?; // Checks duplicates and space before pushing.
+        let (old, new) = self.files.split_at_mut(to);
+        let source = &old[from];
+        let dest = &mut new[0];
+        let len = usize::from(source.len);
+        dest.data[..len].copy_from_slice(&source.data[..len]);
+        dest.len = source.len;
+        Ok(())
+    }
+
     pub(crate) fn delete(&mut self, name: &str) -> Result<(), Error> {
         let index = self.find(&Name::parse(name)?)?;
         // Keep the remaining files in order; wipe the whole removed buffer,
@@ -110,13 +124,17 @@ impl RamFs {
     }
 
     fn push_empty(&mut self, text: &str) -> Result<&mut File, Error> {
-        let name = Name::parse(text)?;
+        let index = self.insert_empty(Name::parse(text)?)?;
+        Ok(&mut self.files[index])
+    }
+
+    fn insert_empty(&mut self, name: Name) -> Result<usize, Error> {
         let index = self.vacant(&name)?;
         self.files.push(File {
             name,
             data: [0; CONTENT_LIMIT], len: 0,
         });
-        Ok(&mut self.files[index])
+        Ok(index)
     }
 }
 
@@ -266,6 +284,56 @@ mod tests {
         assert_eq!(fs.read("B"), Ok(""));
         assert!(fs.files[1].data.iter().all(|&b| b == 0));
         assert!(fs.entries().eq([("C",1),("B",0)]));
+    }
+
+    #[test_case]
+    fn copy_owns_exactly_the_occupied_prefix_of_empty_short_and_full_files() {
+        let mut fs = RamFs::new();
+        fs.touch("source").unwrap();
+        fs.copy("SOURCE", "Empty").unwrap();
+        assert_eq!(fs.read("empty"), Ok(""));
+        let payload = [b'#'; CONTENT_LIMIT];
+        let full = core::str::from_utf8(&payload).unwrap();
+        fs.write("source", full).unwrap();
+        fs.copy("source", "Full").unwrap();
+        assert_eq!(fs.read("FULL"), Ok(full));
+        assert_ne!(fs.files[0].data.as_ptr(), fs.files[2].data.as_ptr());
+        fs.write("source", "x").unwrap();
+        fs.copy("source", "Short").unwrap();
+        assert_eq!(fs.read("short"), Ok("x"));
+        assert!(fs.files[3].data[1..].iter().all(|&b| b == 0));
+        assert_eq!(fs.files[0].data[1], b'#'); // The source really had stale suffix bytes.
+        fs.write("Short", "independent").unwrap();
+        assert_eq!(fs.read("source"), Ok("x"));
+        fs.delete("source").unwrap();
+        assert_eq!(fs.read("full"), Ok(full));
+        assert_eq!(fs.read("short"), Ok("independent"));
+        assert_eq!(fs.read("empty"), Ok(""));
+    }
+
+    #[test_case]
+    fn copy_preflights_every_error_before_changing_a_full_directory() {
+        let mut fs = RamFs::new();
+        for i in 0..15 {
+            let bytes = [b'a' + i];
+            let name = core::str::from_utf8(&bytes).unwrap();
+            fs.touch(name).unwrap(); fs.write(name, name).unwrap();
+        }
+        let base = fs.files.as_ptr();
+        fs.copy("O", "Last").unwrap();
+        let before = fs.files.iter().map(|f| (alloc::string::String::from(f.name.as_str()), f.data, f.len))
+            .collect::<Vec<_>>();
+        for (src,dst,error) in [("a","a",Error::AlreadyExists),("a","A",Error::AlreadyExists),
+                                ("a","B",Error::AlreadyExists),("missing","new",Error::NotFound),
+                                (".bad","new",Error::InvalidName),("a","/bad",Error::InvalidName),
+                                ("a","new",Error::Full)] {
+            assert_eq!(fs.copy(src,dst), Err(error));
+            assert_eq!((fs.files.len(), fs.files.capacity(), fs.files.as_ptr()), (16,16,base));
+            for (file,(name,bytes,len)) in fs.files.iter().zip(&before) {
+                assert_eq!((file.name.as_str(), &file.data, file.len), (name.as_str(),bytes,*len));
+            }
+        }
+        assert_eq!(fs.read("last"), Ok("o"));
     }
 
     #[test_case]

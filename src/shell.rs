@@ -300,6 +300,7 @@ impl Shell {
                         "type" => files::display(&self.files, argument, &mut emit),
                         "del" => files::delete(&mut self.files, argument, &mut emit),
                         "rename" => files::rename(&mut self.files, argument, &mut emit),
+                        "copy" => files::copy(&mut self.files, argument, &mut emit),
                         "color" => match style::parse(argument) {
                             Some(attr) => emit(Output::Palette(attr)),
                             None => emit(Output::Error("Usage: color [BGFG] (different colors, BG 0-7)")),
@@ -575,6 +576,24 @@ mod tests {
     }
 
     #[test_case]
+    fn copied_file_keeps_its_text_after_other_commands() {
+        let mut shell = Shell::new(TEST_MEMORY);
+        for cmd in ["copy", "copy a", "copy a b c"] {
+            assert_text_rows(&mut shell, cmd, &["Usage: copy SRC DST"]);
+        }
+        assert_text_rows(&mut shell, "copy absent b", &["Not found"]);
+        assert_text_rows(&mut shell, "touch a", &["Created"]);
+        assert_text_rows(&mut shell, "write a orig", &["Written"]);
+        assert_text_rows(&mut shell, "copy a B", &["Copied"]);
+        assert_text_rows(&mut shell, "copy a b", &["Already exists"]);
+        assert_text_rows(&mut shell, "dir", &["a  4 bytes", "B  4 bytes", "Files: 2  Bytes: 8"]);
+        assert_text_rows(&mut shell, "write a newer", &["Written"]);
+        assert_text_rows(&mut shell, "del a", &["Deleted"]);
+        assert_text_rows(&mut shell, "type b", &["orig"]);
+        assert_text_rows(&mut shell, "dir", &["B  4 bytes", "Files: 1  Bytes: 4"]);
+    }
+
+    #[test_case]
     fn history_caps_nine_commands_to_the_latest_eight() {
         let mut shell = Shell::new(TEST_MEMORY);
         let commands = [
@@ -802,7 +821,7 @@ mod tests {
     fn shell_commands_report_only_supported_commands_and_preserve_arguments() {
         let mut shell = Shell::new(TEST_MEMORY);
         let mut output = TestOutput::new();
-        assert_text_rows(&mut shell, "help", &["help echo clear about ticks mem history", "ver uptime cpu sysinfo date time", "calc menu color neofetch", "reboot shutdown", "dir touch write type del rename"]);
+        assert_text_rows(&mut shell, "help", &["help echo clear about ticks mem history", "ver uptime cpu sysinfo date time", "calc menu color neofetch", "reboot shutdown", "dir touch write type del rename copy"]);
         output.submit(&mut shell, "echo  one  two");
         assert_eq!(output.last_response(), b"one  two");
         output.submit(&mut shell, "about");
@@ -860,7 +879,7 @@ mod tests {
         for _ in 0..20 {s.move_cursor(Right);} assert_eq!(s.cursor,9);
         s.complete(|_|panic!("argument must not complete"));assert_eq!(s.line.as_str(),"echo tail");
         s.cancel_input();s.handle_char('c', |_| {});
-        let mut rows=0;s.complete(|r| {assert_eq!(r,"clear cpu calc color"); rows+=1;});
+        let mut rows=0;s.complete(|r| {assert_eq!(r,"clear cpu calc color copy"); rows+=1;});
         assert_eq!((s.line.as_str(),s.cursor,rows),("c",1,1));
         s.cancel_input();s.handle_char('z', |_| {});s.complete(|_|panic!("no matches"));
         assert_eq!((s.line.as_str(),s.cursor),("z",1));

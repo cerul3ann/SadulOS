@@ -76,3 +76,14 @@ pub(super) fn rename(fs: &mut RamFs, args: &str, emit: &mut impl for<'a> FnMut(O
         Err(e) => emit(Output::Error(e.message())),
     }
 }
+
+pub(super) fn copy(fs: &mut RamFs, args: &str, emit: &mut impl for<'a> FnMut(Output<'a>)) {
+    let Some((src, dst)) = pair(args) else {
+        emit(Output::Error("Usage: copy SRC DST"));
+        return;
+    };
+    match fs.copy(src, dst) {
+        Ok(()) => emit(Output::TextLine("Copied")),
+        Err(e) => emit(Output::Error(e.message())),
+    }
+}
