@@ -337,6 +337,34 @@ mod tests {
     }
 
     #[test_case]
+    fn one_hundred_file_lifecycles_keep_counts_bytes_data_and_reservation() {
+        let mut fs = RamFs::new();
+        let base = fs.files.as_ptr();
+        let verify = |fs: &RamFs, count, bytes| {
+            let actual = fs.entries().fold((0,0), |(n,b),(_,len)| (n+1,b+len));
+            assert_eq!(actual, (count,bytes));
+            assert_eq!((fs.files.capacity(), fs.files.as_ptr()), (FILE_LIMIT,base));
+        };
+        for cycle in 0..100 {
+            let buf = [b'a' + (cycle % 26) as u8; CONTENT_LIMIT];
+            let n = match cycle { 98 => 0, 99 => CONTENT_LIMIT, _ => (cycle*73+1)%513 };
+            let text = core::str::from_utf8(&buf[..n]).unwrap();
+            verify(&fs,0,0);
+            fs.touch("src").unwrap(); verify(&fs,1,0);
+            fs.write("src",text).unwrap(); verify(&fs,1,n);
+            fs.copy("src","copy").unwrap(); verify(&fs,2,2*n);
+            assert_eq!(fs.read("copy"), Ok(text));
+            fs.rename("copy","dst").unwrap(); verify(&fs,2,2*n);
+            assert_eq!(fs.read("copy"), Err(Error::NotFound));
+            fs.write("src","!").unwrap(); verify(&fs,2,n+1);
+            assert_eq!(fs.read("dst"), Ok(text));
+            fs.delete("src").unwrap(); verify(&fs,1,n);
+            assert_eq!(fs.read("dst"), Ok(text));
+            fs.delete("dst").unwrap(); verify(&fs,0,0);
+        }
+    }
+
+    #[test_case]
     fn listing_borrows_names_and_actual_lengths_in_slot_order() {
         let mut fs = RamFs::new();
         fs.push_empty("Second").unwrap().len = 512;

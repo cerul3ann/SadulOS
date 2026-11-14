@@ -594,6 +594,24 @@ mod tests {
     }
 
     #[test_case]
+    fn file_demo_sequence_survives_clear_and_stays_out_of_another_shell() {
+        let mut shell = Shell::new(TEST_MEMORY);
+        for (request, reply) in [
+            ("touch hello.txt","Created"), ("write hello.txt Hello SadulOS!","Written"),
+            ("copy hello.txt backup.txt","Copied"), ("rename backup.txt demo.txt","Renamed"),
+            ("del hello.txt","Deleted"),
+        ] { assert_text_rows(&mut shell,request,&[reply]); }
+        assert_text_rows(&mut shell, "dir", &["demo.txt  14 bytes","Files: 1  Bytes: 14"]);
+        submit_without_capture(&mut shell,"clear");
+        for ch in "unsent".chars() { shell.handle_char(ch, |_| {}); }
+        shell.cancel_input();
+        assert_text_rows(&mut shell,"type demo.txt",&["Hello SadulOS!"]);
+        let mut other = Shell::new(TEST_MEMORY);
+        assert_text_rows(&mut other,"dir",&["Files: 0  Bytes: 0"]);
+        assert_text_rows(&mut shell,"dir",&["demo.txt  14 bytes","Files: 1  Bytes: 14"]);
+    }
+
+    #[test_case]
     fn history_caps_nine_commands_to_the_latest_eight() {
         let mut shell = Shell::new(TEST_MEMORY);
         let commands = [
