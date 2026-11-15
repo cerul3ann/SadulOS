@@ -47,7 +47,7 @@ type demo.txt
 | [OS-49 · Добавить удаление и переименование](OS-49_DELETE_RENAME.md) | OS-48 | DONE | [Протокол](CHECKS.md#os-49) |
 | [OS-50 · Реализовать независимое копирование](OS-50_FILE_COPY.md) | OS-49 | DONE | [Протокол](CHECKS.md#os-50) |
 | [OS-51 · Проверить сохранность и границы RAMFS](OS-51_RAMFS_REGRESSION.md) | OS-50 | DONE | [Протокол](CHECKS.md#os-51) |
-| [OS-52 · Подготовить выпуск RAMFS и демонстрацию](OS-52_RAMFS_RELEASE.md) | OS-51 | TODO | — |
+| [OS-52 · Подготовить выпуск RAMFS и демонстрацию](OS-52_RAMFS_RELEASE.md) | OS-51 | DONE | [Протокол](CHECKS.md#os-52) |
 
 ## Порядок приёмки
 

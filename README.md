@@ -6,6 +6,88 @@
 
 [Рабочий стол и сценарий показа](docs/tasks/desktop/README.md) · [Протокол испытаний](docs/tasks/desktop/CHECKS.md) · [Архитектура первого этапа](docs/tasks/KERNEL_BASELINE.md) · [Задачи прежней консоли](docs/tasks/README.md)
 
+## Итоговый выпуск OS-52: RAMFS
+
+Terminal, Calculator и System Info запускаются из одного DOS-меню. В Terminal теперь 26 команд, включая семь команд для файлов. **Файлы живут только в памяти гостя.** Esc, `clear` и переход между приложениями их сохраняют; `reboot`, `shutdown` или закрытие QEMU уничтожают. Данные не записываются ни в образ, ни на диск хоста.
+
+### Запуск без сборки
+
+Откройте новый PowerShell на подготовленном ПК. Для показа нужен только QEMU и **локальный** файл `demo/ramfs.bin`; Cargo запускать не надо:
+
+~~~powershell
+Set-Location -LiteralPath 'C:\Users\Sadul\Desktop\my osss\SadulOS'
+. .\env.ps1
+Get-FileHash -LiteralPath '.\demo\ramfs.bin' -Algorithm SHA256
+qemu-system-x86_64 -machine pc -accel tcg -m 128M -drive "format=raw,file=demo/ramfs.bin" -snapshot -nic none
+~~~
+
+Для 256 МиБ измените только `-m 128M` на `-m 256M`. Проверенный файл: **1032704 байт**, SHA256 `39B9C6B03666D35ADBAF96C3351EC9E1322C5D84508E94580F6FCE0ED5C7714F`; профиль `qemu-power`, исходники OS-51: `601ff0704cc704a11c8c383d8210781c04a8ebaa`. В Git находятся исходники и документация, не готовые образы. Исторический выпуск терминала `demo/terminal.bin` и образ рабочего стола ниже не заменены. Питание проверено только в изолированной QEMU PC/TCG (i440fx/PIIX4, ACPI), не на физическом ПК.
+
+### Короткий показ
+
+В новом госте выделен Terminal. Нажмите Enter и введите **внутри SadulOS**, по одной строке:
+
+~~~text
+touch hello.txt
+write hello.txt Hello SadulOS!
+copy hello.txt backup.txt
+rename backup.txt demo.txt
+del hello.txt
+dir
+type demo.txt
+~~~
+
+Останется один файл `demo.txt` размером 14 байт с текстом `Hello SadulOS!`. Нажмите Esc, войдите в Terminal ещё раз и повторите `type demo.txt`. Чтобы показать потерю данных, выполните гостевую команду `reboot`; после повторной загрузки `dir` покажет `Files: 0  Bytes: 0`.
+
+### Все 26 команд
+
+Команды строчными ASCII; `help имя` показывает синтаксис каждой. Tab дополняет имя команды, стрелки редактируют строку и возвращают последние восемь отправленных команд.
+
+| Назначение | Команды |
+|---|---|
+| Базовые | `help`, `echo`, `clear`, `about`, `ticks`, `mem`, `history` |
+| Система | `ver`, `uptime`, `cpu`, `sysinfo`, `date`, `time` |
+| Интерфейс | `calc`, `menu`, `color`, `neofetch` |
+| Питание гостя (только qemu-power) | `reboot`, `shutdown` |
+| Файлы в RAM | `dir`, `touch`, `write`, `type`, `del`, `rename`, `copy` |
+
+| Синтаксис RAMFS | Что делает |
+|---|---|
+| `dir` | Показывает имена и длины в порядке записей, число файлов и сумму байтов. |
+| `touch NAME` | Создаёт пустой файл. Если имя занято, оставляет файл неизменным. |
+| `write NAME [TEXT]` | Заменяет текст существующего файла. Без текста очищает; внешние пробелы убираются, внутренние сохраняются. |
+| `type NAME` | Выводит точный текст файла, включая повторные пробелы. |
+| `del NAME` | Удаляет один файл; масок нет. |
+| `rename OLD NEW` | Переименовывает на месте без замены занятого имени. |
+| `copy SRC DST` | Создаёт независимую копию в новом свободном месте; существующее назначение не перезаписывается. |
+
+Один плоский каталог: 16 файлов × 512 байт, не более **8192 байт содержимого** плюс метаданные. Имя 1–24 байта: первая позиция — ASCII-буква или цифра, затем разрешены также точка, дефис и подчёркивание. Поиск не зависит от регистра, исходное написание сохраняется. Текст — печатный ASCII. Одна строка терминала — максимум 72 символа: при одном разделителе `write NAME TEXT` помещает 65 минус длина имени байт текста. 512 — предел внутреннего хранилища, не длина командной строки; многострочной записи нет. История не записывается в файлы. Подкаталогов, дискового драйвера и сети нет.
+
+### Сборка RAMFS с нуля из локальных исходников
+
+На подготовленном Windows-ПК используйте исходники принятого OS-51 либо локальную ветку выпуска `feature/os-52-ramfs-release` с тем же рабочим кодом. Нужны описанные ниже Rust nightly, `rust-src` и `llvm-tools-preview`, bootimage, QEMU, а для офлайн-сборки — уже заполненный кэш зависимостей. В новом PowerShell создайте отдельный путь сборки: прежний `target` и все сохранённые `demo/*.bin` при этом не удаляются и не заменяются.
+
+~~~powershell
+Set-Location -LiteralPath 'C:\Users\Sadul\Desktop\my osss\SadulOS'
+. .\env.ps1
+$env:CARGO_NET_OFFLINE = 'true'
+$env:CARGO_TARGET_DIR = Join-Path (Get-Location) ('target\ramfs-build-' + (Get-Date -Format 'yyyyMMdd-HHmmssfff'))
+if (Test-Path -LiteralPath $env:CARGO_TARGET_DIR) { throw 'Выберите новый путь для сборки' }
+cargo check --offline --locked
+if ($LASTEXITCODE) { throw 'cargo check failed' }
+cargo bootimage
+if ($LASTEXITCODE) { throw 'ordinary build failed' }
+$image = Join-Path $env:CARGO_TARGET_DIR 'x86_64-blog_os\debug\bootimage-blog_os.bin'
+Get-FileHash -LiteralPath $image -Algorithm SHA256
+cargo bootimage --features qemu-power
+if ($LASTEXITCODE) { throw 'qemu-power build failed' }
+Get-FileHash -LiteralPath $image -Algorithm SHA256
+~~~
+
+Оба профиля пишут в один путь текущей сборки: снимайте хеш сразу после каждого. Для демонстрации предназначен второй профиль. Не копируйте сборку поверх `demo/*.bin`; бинарное совпадение между разными средами не гарантируется. Порядок полных тестов и условия изоляции QEMU — в [реестре RAMFS](docs/tasks/ramfs/README.md#порядок-приёмки).
+
+**Итоги двух этапов:** OS-35–44 — совместимый терминал с 19 командами и отдельным образом ([протокол](docs/tasks/terminal/CHECKS.md#os-44)); OS-45–52 — семь файловых команд и RAMFS, 99/99 тестов в каждом из двух профилей, работа через PS/2/VGA на 128 и 256 МиБ ([проверка](docs/tasks/ramfs/CHECKS.md#os-51) · [выпуск](docs/tasks/ramfs/CHECKS.md#os-52)). Команды и хранение реализованы в `src/shell/` и `src/ramfs.rs`; источник учебного ядра и лицензии сохранены ниже.
+
 ## Запуск терминала OS-44 без сборки
 
 Откройте **новый PowerShell** на подготовленном ПК. Образ уже собран с профилем `qemu-power`; Cargo для показа не нужен:
