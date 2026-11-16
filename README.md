@@ -84,7 +84,32 @@ if ($LASTEXITCODE) { throw 'qemu-power build failed' }
 Get-FileHash -LiteralPath $image -Algorithm SHA256
 ~~~
 
-Оба профиля пишут в один путь текущей сборки: снимайте хеш сразу после каждого. Для демонстрации предназначен второй профиль. Не копируйте сборку поверх `demo/*.bin`; бинарное совпадение между разными средами не гарантируется. Порядок полных тестов и условия изоляции QEMU — в [реестре RAMFS](docs/tasks/ramfs/README.md#порядок-приёмки).
+Оба профиля пишут в один путь текущей сборки: снимайте хеш сразу после каждого. Для демонстрации предназначен второй профиль. Не копируйте сборку поверх `demo/*.bin`; бинарное совпадение между разными средами не гарантируется. Полный изолированный прогон обоих профилей — в [командах проверки](#проверка-в-изолированных-вм); критерии RAMFS — в [реестре](docs/tasks/ramfs/README.md#порядок-приёмки).
+
+### Проверка в изолированных ВМ
+
+Из корня репозитория в PowerShell. Нужен Python 3 в PATH. На исходниках OS-43 и новее проверяются оба профиля; для старой ветки без `qemu-power` оставьте только `$profiles = @('default')`. Параметры `-snapshot -nic none` получает каждая тестовая QEMU, а не rustdoc. Runner подменяется только для одного вызова Cargo; файлы конфигурации не меняются. Первая ошибка останавливает прогон, SHA каждого образа печатается до следующей сборки.
+
+~~~powershell
+. .\env.ps1
+$env:CARGO_NET_OFFLINE = 'true'
+$profiles = @('default', 'qemu-power')
+@'
+import hashlib, json, os, pathlib, subprocess, sys
+
+runner = ['python', '-c', "import subprocess,sys;sys.exit(subprocess.call(['bootimage','runner',*sys.argv[1:],'-snapshot','-nic','none']))"]
+config = 'target.x86_64-blog_os.runner=' + json.dumps(runner)
+image = pathlib.Path(os.environ.get('CARGO_TARGET_DIR', 'target')) / 'x86_64-blog_os/debug/bootimage-blog_os.bin'
+for profile in sys.argv[1:]:
+    feature = [] if profile == 'default' else ['--features', 'qemu-power']
+    subprocess.run(['cargo', 'check', '--offline', '--locked', *feature], check=True)
+    subprocess.run(['cargo', '--config', config, 'test', '--offline', '--locked', *feature], check=True)
+    subprocess.run(['cargo', 'bootimage', *feature], check=True)
+    print(profile, hashlib.sha256(image.read_bytes()).hexdigest().upper(), flush=True)
+subprocess.run(['git', 'diff', '--check'], check=True)
+'@ | python - @profiles
+if ($LASTEXITCODE -ne 0) { throw 'Проверка SadulOS не прошла; см. первую ошибку выше.' }
+~~~
 
 **Итоги двух этапов:** OS-35–44 — совместимый терминал с 19 командами и отдельным образом ([протокол](docs/tasks/terminal/CHECKS.md#os-44)); OS-45–52 — семь файловых команд и RAMFS, 99/99 тестов в каждом из двух профилей, работа через PS/2/VGA на 128 и 256 МиБ ([проверка](docs/tasks/ramfs/CHECKS.md#os-51) · [выпуск](docs/tasks/ramfs/CHECKS.md#os-52)). Команды и хранение реализованы в `src/shell/` и `src/ramfs.rs`; источник учебного ядра и лицензии сохранены ниже.
 
@@ -166,14 +191,7 @@ qemu-system-x86_64 -m 128M -drive "format=raw,file=demo/kernel.bin" -snapshot -n
 
 Проверенная среда Windows x86_64 GNU: `rustc 1.103.0-nightly (1e69bab43 2026-12-19)`, `cargo 1.103.0-nightly (27b02cce6 2026-12-18)`, `bootimage 0.10.5`, `QEMU 11.2.0 (v11.2.0-12142-g6a538989ad)`. Образ загружается в x86_64 QEMU с BIOS; другие платформы не проверены.
 
-Из корня репозитория с настроенными инструментами и заполненным локальным кэшем:
-
-~~~powershell
-. .\env.ps1
-$env:CARGO_NET_OFFLINE = 'true'
-cargo test --offline --locked
-cargo bootimage --offline --locked
-~~~
+Для тестирования и сборки прежнего рабочего стола выполните [проверку в изолированных ВМ](#проверка-в-изолированных-вм) из его корня с `$profiles = @('default')`.
 
 Сборка создаёт `target/x86_64-blog_os/debug/bootimage-blog_os.bin`; она не заменяет ни один сохранённый образ в `demo/`. `env.ps1` добавляет локальные инструменты в текущую сессию. Для сборки на другой машине нужны ночной Rust с компонентами `rust-src` и `llvm-tools-preview`, компоновщик, `bootimage` и QEMU; для офлайн-сборки также нужен заполненный кэш зависимостей. Не копируйте результат сборки поверх сохранённых образов в `demo/`. Команды повторяют процедуру, но совпадение бинарного хеша на другой машине не гарантируется. У рабочего стола прошли 60 тестов (52 библиотечных и 8 остальных), включая все 48 исходных проверок прежней версии.
 
