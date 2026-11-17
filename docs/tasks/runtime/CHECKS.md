@@ -1,0 +1,146 @@
+# Этап 5: протокол проверок
+
+## OS-53
+
+База: `fa62935454f9a80e7649e7c8d89b7516f9ac45aa`, локальная ветка `feature/os-53-runtime-baseline`. На входе: 29 подготовленных путей (общий реестр, три реестра этапов, 25 карточек). Исполняемый код и настройки ядра не изменены.
+
+### Исходные образы
+
+SHA256 сняты до работы и сверены после испытаний. Ни один файл в `demo/` не изменялся.
+
+| Файл | Байт | SHA256 |
+|---|---:|---|
+| `baseline.bin` | 780800 | `98A78D6EFA97098469CF1398F757E47EDA06DE05ED773806392D68D78457546C` |
+| `desktop-fixed.bin` | 876032 | `96798290B85AA02759F1DEC6177D89B60186184EA9FFF3147F2056E3C467B714` |
+| `desktop.bin` | 875520 | `5AA5ADBFCEDD15E76CB130AF501AAA7F7619A69021D9C65491DB7D10320E1CE0` |
+| `kernel.bin` | 845824 | `08F5C55A4254FF19F161603E61649C42E431B870FAD890AD4537153E025277BA` |
+| `ramfs.bin` | 1032704 | `39B9C6B03666D35ADBAF96C3351EC9E1322C5D84508E94580F6FCE0ED5C7714F` |
+| `terminal.bin` | 983552 | `30CE475B552678E53A380E0007A880F61CEC7ADA3EFA0F1423BDB7479123FF9B` |
+
+### Офлайн-сборка и тесты
+
+Инструменты: rustc 1.103.0-nightly (1e69bab43, 2026-12-19), cargo 1.103.0-nightly (27b02cce6, 2026-12-18), bootimage 0.10.5, QEMU 11.2.0 (v11.2.0-12142-g6a538989ad). Новый `CARGO_TARGET_DIR=target/os-53-rust-a1`; выполнены команды из [README](../../../README.md#проверка-в-изолированных-вм), с `-snapshot -nic none` у каждого тестового гостя. Хеш считан сразу после соответствующей сборки.
+
+| Профиль | Код check / test / bootimage | Успешные тесты | Образ, байт | SHA256 |
+|---|---|---:|---:|---|
+| default | 0 / 0 / 0 | 99 | 1029632 | `AE5F250075C1E03A87E532EF1FC8F41FFE8F061699806CFF2A65CA935C68A9EE` |
+| qemu-power | 0 / 0 / 0 | 99 | 1032704 | `39B9C6B03666D35ADBAF96C3351EC9E1322C5D84508E94580F6FCE0ED5C7714F` |
+
+<details><summary>Имена 99 пройденных тестов в каждом профиле</summary>
+
+- `blog_os::calculator::tests::arithmetic_is_checked_and_requires_exactly_two_decimal_operands`
+- `blog_os::calculator::tests::input_is_bounded_editable_and_reusable_after_every_answer`
+- `blog_os::cpu::tests::model_order_flags_and_display_boundaries`
+- `blog_os::cpu::tests::unavailable_leaves_are_not_queried`
+- `blog_os::desktop::tests::calculator_window_edits_clears_and_reopens_in_guest_vga`
+- `blog_os::desktop::tests::info_displays_boot_mib_and_replaces_long_fields_without_scrolling`
+- `blog_os::desktop::tests::info_samples_real_timer_only_on_entry_and_refresh`
+- `blog_os::desktop::tests::menu_cycles_and_keeps_selection_after_every_app`
+- `blog_os::desktop::tests::menu_draws_all_three_choices_in_guest_vga`
+- `blog_os::interrupts::test_breakpoint_exception`
+- `blog_os::interrupts::tick_counter_advances_once_per_increment`
+- `blog_os::ramfs::name::tests::preserves_spelling_and_compares_complete_ascii_names`
+- `blog_os::ramfs::name::tests::rejects_invalid_names_without_trimming_or_truncating`
+- `blog_os::ramfs::tests::copy_owns_exactly_the_occupied_prefix_of_empty_short_and_full_files`
+- `blog_os::ramfs::tests::copy_preflights_every_error_before_changing_a_full_directory`
+- `blog_os::ramfs::tests::deletion_clears_hidden_tail_and_preserves_survivor_order`
+- `blog_os::ramfs::tests::empty_table_has_space_for_sixteen_files`
+- `blog_os::ramfs::tests::fixed_table_reuses_its_storage_and_rejects_seventeenth_file`
+- `blog_os::ramfs::tests::full_directory_rename_is_in_place_and_errors_are_atomic`
+- `blog_os::ramfs::tests::instances_are_independent_and_dropped_storage_is_reusable`
+- `blog_os::ramfs::tests::listing_borrows_names_and_actual_lengths_in_slot_order`
+- `blog_os::ramfs::tests::lookup_and_errors_preserve_full_table_and_original_spelling`
+- `blog_os::ramfs::tests::one_hundred_file_lifecycles_keep_counts_bytes_data_and_reservation`
+- `blog_os::ramfs::tests::text_replacement_checks_bounds_before_changing_either_file`
+- `blog_os::rtc::tests::bounded_uip_mode_and_midnight_rollover_need_two_complete_samples`
+- `blog_os::rtc::tests::fake_source_decodes_binary_bcd_and_twelve_hour_boundaries`
+- `blog_os::rtc::tests::invalid_bcd_clock_and_calendar_fields_do_not_escape`
+- `blog_os::shell::style::valid_hex_pairs_and_reset_have_no_blink`
+- `blog_os::shell::tests::banner_names_the_console_and_fits_one_ascii_row`
+- `blog_os::shell::tests::calculator_and_menu_reject_bad_inputs_without_leaving_terminal`
+- `blog_os::shell::tests::color_and_neofetch_reject_invalid_arguments`
+- `blog_os::shell::tests::copied_file_keeps_its_text_after_other_commands`
+- `blog_os::shell::tests::cpu_sysinfo_reject_extra_arguments_without_a_report`
+- `blog_os::shell::tests::date_time_reject_arguments_without_accessing_the_clock`
+- `blog_os::shell::tests::delete_and_rename_validate_arity_and_preserve_files_on_error`
+- `blog_os::shell::tests::editor_bounds_and_completion_preserve_suffix_and_draft`
+- `blog_os::shell::tests::editor_history_restores_draft_position_and_only_enter_records`
+- `blog_os::shell::tests::every_help_topic_is_unique_ascii_and_fits_vga`
+- `blog_os::shell::tests::file_commands_create_and_list_without_replacing_duplicates`
+- `blog_os::shell::tests::file_demo_sequence_survives_clear_and_stays_out_of_another_shell`
+- `blog_os::shell::tests::help_topic_errors_and_version_are_distinct`
+- `blog_os::shell::tests::history_caps_nine_commands_to_the_latest_eight`
+- `blog_os::shell::tests::history_keeps_order_from_empty_to_multiple_wraps`
+- `blog_os::shell::tests::history_overwrites_a_full_length_entry_without_showing_stale_bytes`
+- `blog_os::shell::tests::history_preserves_command_text_and_skips_blank_and_history_queries`
+- `blog_os::shell::tests::line_accepts_printable_ascii_boundaries`
+- `blog_os::shell::tests::line_clear_is_idempotent_and_reuses_the_buffer`
+- `blog_os::shell::tests::line_pop_handles_empty_and_single_byte`
+- `blog_os::shell::tests::line_pop_reopens_one_slot_in_a_full_line`
+- `blog_os::shell::tests::line_rejects_nonprintable_bytes_with_free_capacity`
+- `blog_os::shell::tests::line_rejects_the_73rd_byte_without_changing_content`
+- `blog_os::shell::tests::menu_returns_one_action_without_a_prompt_and_preserves_history`
+- `blog_os::shell::tests::parse_command_without_argument_trims_edge_spaces`
+- `blog_os::shell::tests::parse_empty_and_space_only_lines`
+- `blog_os::shell::tests::parse_only_uses_literal_spaces`
+- `blog_os::shell::tests::parse_preserves_inner_spaces_in_the_argument`
+- `blog_os::shell::tests::parse_returns_subslices_of_its_input`
+- `blog_os::shell::tests::power_rejects_arguments_without_dispatch_or_port_access`
+- `blog_os::shell::tests::shell_accepts_mem_and_keeps_the_boot_snapshot`
+- `blog_os::shell::tests::shell_accepts_ticks_and_restores_prompt`
+- `blog_os::shell::tests::shell_backspace_only_erases_accepted_characters`
+- `blog_os::shell::tests::shell_blank_input_is_silent_and_unknown_commands_do_not_block_echo`
+- `blog_os::shell::tests::shell_clear_requests_a_clean_screen_then_one_prompt`
+- `blog_os::shell::tests::shell_commands_report_only_supported_commands_and_preserve_arguments`
+- `blog_os::shell::tests::shell_enter_resets_the_line_and_prompts_once_per_enter`
+- `blog_os::shell::tests::shell_mem_rounds_mib_down_at_binary_boundaries`
+- `blog_os::shell::tests::shell_rejections_do_not_change_the_line_or_output`
+- `blog_os::shell::tests::shell_writes_reads_replaces_and_clears_text`
+- `blog_os::shell::tests::terminal_calc_checks_exact_length_and_uses_window_arithmetic`
+- `blog_os::shell::tests::uptime_command_validates_arguments_and_has_help`
+- `blog_os::stats::tests::summarize_adds_usable_ranges_and_skips_reserved_memory`
+- `blog_os::stats::tests::summarize_handles_empty_map_and_empty_regions`
+- `blog_os::stats::tests::summarize_keeps_addresses_and_lengths_above_four_gibibytes`
+- `blog_os::stats::tests::summarize_rejects_an_overflowing_total`
+- `blog_os::stats::tests::summarize_rejects_reversed_usable_ranges`
+- `blog_os::stats::tests::summarize_rejects_unrepresentable_usable_addresses_only`
+- `blog_os::task::keyboard::tests::one_key_goes_to_one_screen_and_both_escape_forms_return`
+- `blog_os::task::keyboard::tests::ps2_left_inserts_in_middle_instead_of_appending`
+- `blog_os::task::keyboard::tests::set1_decodes_arrows_escape_enter_backspace_and_shift_r`
+- `blog_os::uptime::tests::converts_adjacent_ticks_at_minute_hour_day_and_u64_max`
+- `blog_os::vga_buffer::frame_clips_coordinates_text_and_rectangles`
+- `blog_os::vga_buffer::frame_leaves_console_position_and_color_untouched`
+- `blog_os::vga_buffer::frame_window_preserves_neighbors_and_draws_offset_shadow`
+- `blog_os::vga_buffer::terminal_accents_keep_four_to_one_contrast_on_all_backgrounds`
+- `blog_os::vga_buffer::test_clear_screen_clears_all_cells_and_resets_column`
+- `blog_os::vga_buffer::test_erase_last_erases_one_cell_and_reuses_column`
+- `blog_os::vga_buffer::test_erase_last_respects_column_bounds`
+- `blog_os::vga_buffer::test_println_many`
+- `blog_os::vga_buffer::test_println_output`
+- `blog_os::vga_buffer::test_println_simple`
+- `blog_os::vga_buffer::test_prompt_writes_four_cells_and_restores_writer_color`
+- `blog_os::trivial_assertion`
+- `basic_boot::test_println`
+- `heap_allocation::large_vec`
+- `heap_allocation::many_boxes`
+- `heap_allocation::many_boxes_long_lived`
+- `heap_allocation::simple_allocation`
+- `should_panic::should_fail`
+- `stack_overflow::stack_overflow`
+
+</details>
+
+### Гостевая клавиатура и экран
+
+На сохранённом `demo/ramfs.bin` независимо загружены QEMU PC/TCG с 128 и 256 МиБ, `-snapshot -nic none`. Клавиши поданы как PS/2, наблюдения сделаны через 80×25 ячеек VGA, а не через вызов обработчиков ядра.
+
+| ОЗУ гостя | Результат `mem` в Terminal |
+|---|---|
+| 128 МиБ | 2 региона; 126242816 байт; 120 МиБ |
+| 256 МиБ | 2 региона; 260460544 байт; 248 МиБ |
+
+Обе ВМ: в меню Terminal, Calculator, System Info; `help` вывел ровно 26 команд. В Terminal созданы `proof.txt` и текст `SadulOS`. Через Esc выбран Calculator: `6*7` → `Result: 42`. После возврата `type proof.txt` → `SadulOS`, `dir` → один файл, 7 байт. Источники измерений вне Git: `../runtime-checks/os-53-rust-a1/` (по два набора логов сборки и VGA). Эти результаты относятся к виртуальным гостям, не к физическому оборудованию.
+
+### Независимая приёмка
+
+Review использовал свежий отдельный каталог сборки `target/OS-53-Review-a1`. В обоих профилях `check / test / bootimage` завершились с кодами 0 / 0 / 0, по 99 успешных тестов; проверены имена тестов, размеры и совпадение обоих SHA256 с таблицей выше. В отдельном гостевом сценарии 128 и 256 МиБ пройдено по 8 из 8 групп проверок: меню, 26 команд, память, калькулятор и сохранение `review.txt` = `verify53` (1 файл, 8 байт) после Esc; обе ВМ завершились с кодом 0. Все шесть исходных хешей сохранились. Логи независимой проверки: `../runtime-checks/OS-53-Review-a1/build.log`, `guest-128-a1.txt`, `guest-256-a1.txt`. Review: PASS. Lead подтвердил отсутствие правок ядра и соответствие области задачи; Coordinator разрешил завершение карточки.

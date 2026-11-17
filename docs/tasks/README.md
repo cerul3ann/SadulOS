@@ -1,5 +1,7 @@
 # Задачи первой версии
 
+[Этап 5 · Многозадачность OS-53–62](runtime/README.md) · [Этап 6 · Редактор OS-63–69](editor/README.md) · [Этап 7 · Файловый менеджер OS-70–77](file-manager/README.md)
+
 [Этап 3 · Системные команды OS-35–44](terminal/README.md) · [Этап 4 · RAMFS OS-45–52](ramfs/README.md)
 
 [Проект](../../README.md) · [Порядок работы](IMPLEMENTATION_GUIDE.md) · [Контрольные точки](EXECUTION_SCHEME.md) · [Проверки в QEMU](KERNEL_QUALITY_GATE.md)
@@ -62,6 +64,6 @@
 | [OS-21 · Проверить итоговую версию](validation/OS-21_REGRESSION.md) | P0 | OS-19 | DONE | [Регрессия](KERNEL_QUALITY_GATE.md#2-проверки) |
 | [OS-22 · Зафиксировать демонстрационный образ](validation/OS-22_IMAGE.md) | P0 | OS-21 | DONE | [Проверка образа](KERNEL_QUALITY_GATE.md#3-сборка-и-сохранение-образа) |
 | [OS-23 · Проверить запуск без пересборки](validation/OS-23_OFFLINE.md) | P0 | OS-22 | DONE | [Запуск](KERNEL_QUALITY_GATE.md#4-эксперимент) |
-| [OS-24 · Описать сборку и результаты](release/OS-24_REPORT.md) | P0 | OS-23 | DONE | [README](../../README.md#сборка-и-тестирование-исходников) · [Эксперимент](KERNEL_QUALITY_GATE.md#4-эксперимент) |
+| [OS-24 · Описать сборку и результаты](release/OS-24_REPORT.md) | P0 | OS-23 | DONE | [README](../../README.md#сборка-из-исходников) · [Эксперимент](KERNEL_QUALITY_GATE.md#4-эксперимент) |
 | [OS-25 · Провести две репетиции защиты](release/OS-25_REHEARSAL.md) | P0 | OS-24 | DONE | [Сценарий](RELEASE_ROADMAP.md) |
 | [OS-26 · Проверить комплект сдачи](release/OS-26_DELIVERY.md) | P0 | OS-25 | DONE | [Комплект сдачи](RELEASE_ROADMAP.md) |
