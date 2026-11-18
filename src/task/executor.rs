@@ -1,29 +1,127 @@
 use super::{Task, TaskId};
-use alloc::{collections::BTreeMap, sync::Arc, task::Wake};
-use core::task::{Context, Poll, Waker};
-use crossbeam_queue::ArrayQueue;
+use alloc::collections::BTreeMap;
+use core::{
+    sync::atomic::{AtomicU64, Ordering},
+    task::{Context, Poll, RawWaker, RawWakerVTable, Waker},
+};
+
+// The ready queue is represented by one preallocated atomic slot per live
+// task. This preserves the old capacity and needs no heap access to wake,
+// clone, or drop a Waker, including a Waker for an already retired task.
+const MAX_TASKS: usize = 100;
+const SLOT_BITS: u32 = 7;
+const SLOT_MASK: u64 = (1 << SLOT_BITS) - 1;
+const READY: u64 = 1 << 63;
+const MAX_GENERATION: u64 = (READY - 1) >> SLOT_BITS;
+
+static READY_SLOTS: [AtomicU64; MAX_TASKS] = [const { AtomicU64::new(0) }; MAX_TASKS];
+static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone, Copy)]
+struct WakeToken(u64);
+
+impl WakeToken {
+    fn reserve() -> Option<Self> {
+        // A generation is never reused, even if a slot is refused or retired.
+        // On token exhaustion refuse registration rather than wrapping.
+        let generation = NEXT_GENERATION
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
+                (next <= MAX_GENERATION).then_some(next + 1)
+            })
+            .ok()?;
+        for (index, slot) in READY_SLOTS.iter().enumerate() {
+            let token = Self((generation << SLOT_BITS) | index as u64);
+            if slot.compare_exchange(0, token.0 | READY, Ordering::AcqRel, Ordering::Relaxed).is_ok() {
+                return Some(token);
+            }
+        }
+        None
+    }
+
+    fn slot(self) -> &'static AtomicU64 {
+        // Only constructed from reserve or a raw Waker created by this module.
+        &READY_SLOTS[(self.0 & SLOT_MASK) as usize]
+    }
+
+    fn is_ready(self) -> bool {
+        self.slot().load(Ordering::Acquire) == (self.0 | READY)
+    }
+
+    fn take_ready(self) -> bool {
+        self.slot().compare_exchange(self.0 | READY, self.0, Ordering::AcqRel, Ordering::Acquire).is_ok()
+    }
+
+    fn wake(self) {
+        // Already ready and retired generations are both harmless failures.
+        // No queue overflow, spin, allocation, or lock in the IRQ path.
+        if let Some(slot) = READY_SLOTS.get((self.0 & SLOT_MASK) as usize) {
+            let _ = slot.compare_exchange(self.0, self.0 | READY, Ordering::AcqRel, Ordering::Acquire);
+        }
+    }
+
+    fn retire(self) {
+        // The only owner calls this on completion or Executor drop, in task
+        // context. A stale wake can no longer match the zero or a new token.
+        self.slot().store(0, Ordering::Release);
+    }
+
+    fn waker(self) -> Waker {
+        // SAFETY: the RawWaker carries an opaque non-dereferenced number;
+        // every callback below accesses only permanent thread-safe atomics.
+        // This kernel targets x86_64, so usize preserves all token bits.
+        unsafe { Waker::from_raw(RawWaker::new(self.0 as usize as *const (), &TASK_WAKER_VTABLE)) }
+    }
+}
+
+unsafe fn clone_token(data: *const ()) -> RawWaker {
+    RawWaker::new(data, &TASK_WAKER_VTABLE)
+}
+
+unsafe fn wake_token(data: *const ()) {
+    WakeToken(data as usize as u64).wake();
+}
+
+unsafe fn drop_token(_: *const ()) {
+    // No object is owned by a Waker, so no heap can be freed in IRQ.
+}
+
+static TASK_WAKER_VTABLE: RawWakerVTable =
+    RawWakerVTable::new(clone_token, wake_token, wake_token, drop_token);
+
+struct ActiveTask {
+    task: Task,
+    token: WakeToken,
+    waker: Waker,
+}
+
+impl Drop for ActiveTask {
+    fn drop(&mut self) {
+        // Retire before dropping the Future, which may own more Wakers.
+        self.token.retire();
+    }
+}
 
 pub struct Executor {
-    tasks: BTreeMap<TaskId, Task>,
-    task_queue: Arc<ArrayQueue<TaskId>>,
-    waker_cache: BTreeMap<TaskId, Waker>,
+    tasks: BTreeMap<TaskId, ActiveTask>,
 }
 
 impl Executor {
     pub fn new() -> Self {
-        Executor {
-            tasks: BTreeMap::new(),
-            task_queue: Arc::new(ArrayQueue::new(100)),
-            waker_cache: BTreeMap::new(),
-        }
+        Self { tasks: BTreeMap::new() }
     }
 
-    pub fn spawn(&mut self, task: Task) {
-        let task_id = task.id;
-        if self.tasks.insert(task.id, task).is_some() {
-            panic!("task with same ID already in tasks");
+    /// Returns false if capacity is exhausted or the id is already active.
+    /// No existing task or notification is changed on refusal.
+    pub fn spawn(&mut self, task: Task) -> bool {
+        if self.tasks.len() >= MAX_TASKS || self.tasks.contains_key(&task.id) {
+            return false;
         }
-        self.task_queue.push(task_id).expect("queue full");
+        let Some(token) = WakeToken::reserve() else {
+            return false;
+        };
+        let waker = token.waker();
+        self.tasks.insert(task.id, ActiveTask { task, token, waker });
+        true
     }
 
     pub fn run(&mut self) -> ! {
@@ -34,38 +132,30 @@ impl Executor {
     }
 
     fn run_ready_tasks(&mut self) {
-        // destructure `self` to avoid borrow checker errors
-        let Self {
-            tasks,
-            task_queue,
-            waker_cache,
-        } = self;
-
-        while let Some(task_id) = task_queue.pop() {
-            let task = match tasks.get_mut(&task_id) {
-                Some(task) => task,
-                None => continue, // task no longer exists
-            };
-            let waker = waker_cache
-                .entry(task_id)
-                .or_insert_with(|| TaskWaker::new(task_id, task_queue.clone()));
-            let mut context = Context::from_waker(waker);
-            match task.poll(&mut context) {
-                Poll::Ready(()) => {
-                    // task done -> remove it and its cached waker
-                    tasks.remove(&task_id);
-                    waker_cache.remove(&task_id);
-                }
-                Poll::Pending => {}
+        // Fair bounded pass over the live tasks; each can be polled at most
+        // once per pass (including a self-wake). A task never holds a lock
+        // or has interrupts masked while polling its Future.
+        self.tasks.retain(|_, entry| {
+            if !entry.token.take_ready() {
+                return true;
             }
-        }
+            // Clear readiness *before* polling: a wake during the poll sets
+            // it again for the next pass. Removal retires that token even
+            // if the Future woke itself immediately before returning Ready.
+            let mut context = Context::from_waker(&entry.waker);
+            entry.task.poll(&mut context) == Poll::Pending
+        });
+    }
+
+    fn is_idle(&self) -> bool {
+        !self.tasks.values().any(|entry| entry.token.is_ready())
     }
 
     fn sleep_if_idle(&self) {
         use x86_64::instructions::interrupts::{self, enable_and_hlt};
 
         interrupts::disable();
-        if self.task_queue.is_empty() {
+        if self.is_idle() {
             enable_and_hlt();
         } else {
             interrupts::enable();
@@ -73,30 +163,201 @@ impl Executor {
     }
 }
 
-struct TaskWaker {
-    task_id: TaskId,
-    task_queue: Arc<ArrayQueue<TaskId>>,
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::{rc::Rc, vec::Vec};
+    use core::{cell::{Cell, RefCell}, future::poll_fn};
 
-impl TaskWaker {
-    fn new(task_id: TaskId, task_queue: Arc<ArrayQueue<TaskId>>) -> Waker {
-        Waker::from(Arc::new(TaskWaker {
-            task_id,
-            task_queue,
-        }))
+    fn ready_count(executor: &Executor) -> usize {
+        executor.tasks.values().filter(|task| task.token.is_ready()).count()
     }
 
-    fn wake_task(&self) {
-        self.task_queue.push(self.task_id).expect("task_queue full");
+    #[test_case]
+    fn repeated_wakes_schedule_one_poll() {
+        let polls = Rc::new(Cell::new(0));
+        let saved = Rc::new(RefCell::new(None::<Waker>));
+        let mut executor = Executor::new();
+        assert!(executor.spawn(Task::new(poll_fn({
+            let polls = polls.clone();
+            let saved = saved.clone();
+            move |cx| {
+                polls.set(polls.get() + 1);
+                *saved.borrow_mut() = Some(cx.waker().clone());
+                Poll::Pending
+            }
+        }))));
+        executor.run_ready_tasks();
+        assert_eq!(polls.get(), 1);
+        assert!(executor.is_idle());
+        let waker = saved.borrow().as_ref().unwrap().clone();
+        for _ in 0..1000 {
+            waker.wake_by_ref();
+        }
+        assert_eq!(ready_count(&executor), 1);
+        executor.run_ready_tasks();
+        assert_eq!(polls.get(), 2);
+        executor.run_ready_tasks();
+        assert_eq!(polls.get(), 2);
+        waker.wake_by_ref();
+        executor.run_ready_tasks();
+        assert_eq!(polls.get(), 3);
     }
-}
 
-impl Wake for TaskWaker {
-    fn wake(self: Arc<Self>) {
-        self.wake_task();
+    #[test_case]
+    fn self_wake_does_not_starve_other_task_or_extend_pass() {
+        let first = Rc::new(Cell::new(0));
+        let second = Rc::new(Cell::new(0));
+        let mut executor = Executor::new();
+        assert!(executor.spawn(Task::new(poll_fn({
+            let first = first.clone();
+            move |cx| {
+                first.set(first.get() + 1);
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            }
+        }))));
+        assert!(executor.spawn(Task::new(poll_fn({
+            let second = second.clone();
+            move |_| {
+                second.set(second.get() + 1);
+                Poll::Ready(())
+            }
+        }))));
+        for expected in 1..=4 {
+            executor.run_ready_tasks();
+            assert_eq!(first.get(), expected);
+            assert_eq!(second.get(), 1);
+            assert_eq!(ready_count(&executor), 1);
+            assert_eq!(executor.tasks.len(), 1);
+        }
     }
 
-    fn wake_by_ref(self: &Arc<Self>) {
-        self.wake_task();
+    #[test_case]
+    fn full_queue_refusal_completed_self_wake_and_stale_slot_reuse() {
+        let polls = Rc::new(RefCell::new([0usize; MAX_TASKS]));
+        let saved = Rc::new(RefCell::new(Vec::<Waker>::with_capacity(MAX_TASKS)));
+        let refused = Rc::new(Cell::new(false));
+        let mut executor = Executor::new();
+
+        for index in 0..MAX_TASKS {
+            assert!(executor.spawn(Task::new(poll_fn({
+                let polls = polls.clone();
+                let saved = saved.clone();
+                move |cx| {
+                    let mut counts = polls.borrow_mut();
+                    counts[index] += 1;
+                    if counts[index] == 1 {
+                        saved.borrow_mut().push(cx.waker().clone());
+                    }
+                    if index == 0 && counts[index] == 2 {
+                        // Retire this already-ready notification on completion,
+                        // even though all other slots are still occupied.
+                        cx.waker().wake_by_ref();
+                        Poll::Ready(())
+                    } else {
+                        Poll::Pending
+                    }
+                }
+            }))));
+        }
+        assert_eq!(ready_count(&executor), MAX_TASKS);
+        executor.run_ready_tasks();
+        assert_eq!(*polls.borrow(), [1; MAX_TASKS]);
+        assert!(executor.is_idle());
+
+        for waker in saved.borrow().iter() {
+            waker.wake_by_ref();
+        }
+        assert_eq!(ready_count(&executor), MAX_TASKS);
+        assert!(!executor.spawn(Task::new(poll_fn({
+            let refused = refused.clone();
+            move |_| {
+                refused.set(true);
+                Poll::Ready(())
+            }
+        }))));
+        assert_eq!(executor.tasks.len(), MAX_TASKS);
+        assert_eq!(ready_count(&executor), MAX_TASKS);
+        let old_token = executor.tasks.values().next().unwrap().token;
+        let stale = saved.borrow()[0].clone();
+        executor.run_ready_tasks();
+        assert!(!refused.get());
+        assert_eq!(*polls.borrow(), [2; MAX_TASKS]);
+        assert_eq!(executor.tasks.len(), MAX_TASKS - 1);
+        assert!(executor.is_idle());
+
+        for _ in 0..1000 {
+            stale.wake_by_ref();
+        }
+        assert!(executor.is_idle());
+
+        let replacement = Rc::new(Cell::new(0));
+        assert!(executor.spawn(Task::new(poll_fn({
+            let replacement = replacement.clone();
+            move |_| {
+                replacement.set(replacement.get() + 1);
+                Poll::Pending
+            }
+        }))));
+        let new_task = executor.tasks.values().last().unwrap();
+        assert_eq!(old_token.0 & SLOT_MASK, new_task.token.0 & SLOT_MASK);
+        assert_ne!(old_token.0, new_task.token.0);
+        assert!(!stale.will_wake(&new_task.waker));
+        executor.run_ready_tasks();
+        assert_eq!(replacement.get(), 1);
+        for _ in 0..1000 {
+            stale.wake_by_ref();
+        }
+        // The consuming wake and drop path are also safe after reuse.
+        stale.clone().wake();
+        drop(stale);
+        assert!(executor.is_idle());
+        executor.run_ready_tasks();
+        assert_eq!(replacement.get(), 1);
+        assert_eq!(*polls.borrow(), [2; MAX_TASKS]);
+    }
+
+    #[test_case]
+    fn duplicate_id_and_executor_drop_do_not_lose_or_reactivate_tasks() {
+        let polls = Rc::new(Cell::new(0));
+        let mut executor = Executor::new();
+        let task = Task::new(poll_fn({
+            let polls = polls.clone();
+            move |_| {
+                polls.set(polls.get() + 1);
+                Poll::Pending
+            }
+        }));
+        let original_id = task.id;
+        assert!(executor.spawn(task));
+        let mut duplicate = Task::new(async { panic!("duplicate Future was polled") });
+        duplicate.id = original_id;
+        assert!(!executor.spawn(duplicate));
+        assert_eq!(ready_count(&executor), 1);
+        let stale = executor.tasks.get(&original_id).unwrap().waker.clone();
+        let old_token = executor.tasks.get(&original_id).unwrap().token;
+        executor.run_ready_tasks();
+        assert_eq!(polls.get(), 1);
+        drop(executor);
+        stale.wake_by_ref();
+
+        let mut other = Executor::new();
+        assert!(other.spawn(Task::new(poll_fn({
+            let polls = polls.clone();
+            move |_| {
+                polls.set(polls.get() + 1);
+                Poll::Pending
+            }
+        }))));
+        let new_token = other.tasks.values().next().unwrap().token;
+        assert_eq!(old_token.0 & SLOT_MASK, new_token.0 & SLOT_MASK);
+        assert_ne!(old_token.0, new_token.0);
+        other.run_ready_tasks();
+        assert_eq!(polls.get(), 2);
+        stale.wake();
+        assert!(other.is_idle());
+        other.run_ready_tasks();
+        assert_eq!(polls.get(), 2);
     }
 }
