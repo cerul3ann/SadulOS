@@ -1,4 +1,4 @@
-use super::{Task, TaskId};
+use super::{Task, TaskId, stats};
 use alloc::collections::BTreeMap;
 use core::{
     sync::atomic::{AtomicU64, Ordering},
@@ -8,7 +8,7 @@ use core::{
 // The ready queue is represented by one preallocated atomic slot per live
 // task. This preserves the old capacity and needs no heap access to wake,
 // clone, or drop a Waker, including a Waker for an already retired task.
-const MAX_TASKS: usize = 100;
+pub(super) const MAX_TASKS: usize = 100;
 const SLOT_BITS: u32 = 7;
 const SLOT_MASK: u64 = (1 << SLOT_BITS) - 1;
 const READY: u64 = 1 << 63;
@@ -17,8 +17,8 @@ const MAX_GENERATION: u64 = (READY - 1) >> SLOT_BITS;
 static READY_SLOTS: [AtomicU64; MAX_TASKS] = [const { AtomicU64::new(0) }; MAX_TASKS];
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
-#[derive(Clone, Copy)]
-struct WakeToken(u64);
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct WakeToken(u64);
 
 impl WakeToken {
     fn reserve() -> Option<Self> {
@@ -38,12 +38,16 @@ impl WakeToken {
         None
     }
 
-    fn slot(self) -> &'static AtomicU64 {
-        // Only constructed from reserve or a raw Waker created by this module.
-        &READY_SLOTS[(self.0 & SLOT_MASK) as usize]
+    pub(super) fn slot_index(self) -> usize {
+        (self.0 & SLOT_MASK) as usize
     }
 
-    fn is_ready(self) -> bool {
+    fn slot(self) -> &'static AtomicU64 {
+        // Only constructed from reserve or a raw Waker created by this module.
+        &READY_SLOTS[self.slot_index()]
+    }
+
+    pub(super) fn is_ready(self) -> bool {
         self.slot().load(Ordering::Acquire) == (self.0 | READY)
     }
 
@@ -97,6 +101,7 @@ struct ActiveTask {
 impl Drop for ActiveTask {
     fn drop(&mut self) {
         // Retire before dropping the Future, which may own more Wakers.
+        stats::unregister(self.token);
         self.token.retire();
     }
 }
@@ -120,6 +125,7 @@ impl Executor {
             return false;
         };
         let waker = token.waker();
+        stats::register(token, task.id, task.name);
         self.tasks.insert(task.id, ActiveTask { task, token, waker });
         true
     }
@@ -143,7 +149,14 @@ impl Executor {
             // it again for the next pass. Removal retires that token even
             // if the Future woke itself immediately before returning Ready.
             let mut context = Context::from_waker(&entry.waker);
-            entry.task.poll(&mut context) == Poll::Pending
+            stats::begin_poll(entry.token);
+            match entry.task.poll(&mut context) {
+                Poll::Ready(()) => false,
+                Poll::Pending => {
+                    stats::pending(entry.token);
+                    true
+                }
+            }
         });
     }
 
@@ -359,5 +372,149 @@ mod tests {
         assert!(other.is_idle());
         other.run_ready_tasks();
         assert_eq!(polls.get(), 2);
+    }
+}
+
+#[cfg(test)]
+mod stat_tests {
+    use super::*;
+    use crate::task::stats::{self, TaskSnapshot, TaskSnapshots, TaskState};
+    use alloc::rc::Rc;
+    use core::{cell::{Cell, RefCell}, future::poll_fn};
+
+    fn by_id(snapshot: &TaskSnapshots, id: TaskId) -> TaskSnapshot {
+        snapshot.iter().find(|row| row.id == id).copied().unwrap()
+    }
+
+    #[test_case]
+    fn named_tasks_report_actual_poll_state_and_immutable_snapshots() {
+        assert!(stats::snapshot().is_empty());
+        let a_id = Rc::new(Cell::new(None::<TaskId>));
+        let b_id = Rc::new(Cell::new(None::<TaskId>));
+        let a_polls = Rc::new(Cell::new(0u64));
+        let b_polls = Rc::new(Cell::new(0u64));
+        let saved_a = Rc::new(RefCell::new(None::<Waker>));
+
+        let a = Task::named("same", poll_fn({
+            let id = a_id.clone();
+            let polls = a_polls.clone();
+            let saved = saved_a.clone();
+            move |cx| {
+                let current = polls.get() + 1;
+                polls.set(current);
+                let before = stats::snapshot();
+                let row = by_id(&before, id.get().unwrap());
+                assert_eq!(row.name, "same");
+                assert_eq!(row.state, TaskState::Running);
+                assert_eq!(row.polls, current);
+                assert_eq!(before, stats::snapshot());
+                *saved.borrow_mut() = Some(cx.waker().clone());
+                if current >= 2 {
+                    cx.waker().wake_by_ref();
+                    // Self-wake during poll must not mislabel Running as Ready.
+                    assert_eq!(by_id(&stats::snapshot(), id.get().unwrap()).state, TaskState::Running);
+                }
+                if current == 3 { Poll::Ready(()) } else { Poll::Pending }
+            }
+        }));
+        let b = Task::named("same", poll_fn({
+            let id = b_id.clone();
+            let polls = b_polls.clone();
+            move |_| {
+                let current = polls.get() + 1;
+                polls.set(current);
+                let row = by_id(&stats::snapshot(), id.get().unwrap());
+                assert_eq!(row.state, TaskState::Running);
+                assert_eq!(row.polls, current);
+                Poll::Pending
+            }
+        }));
+        a_id.set(Some(a.id));
+        b_id.set(Some(b.id));
+        let ai = a.id;
+        let bi = b.id;
+        assert_ne!(ai.as_u64(), bi.as_u64());
+        let mut executor = Executor::new();
+        assert!(executor.spawn(a));
+        assert!(executor.spawn(b));
+        let initial = stats::snapshot();
+        assert_eq!(initial.len(), 2);
+        for id in [ai, bi] {
+            let row = by_id(&initial, id);
+            assert_eq!(row.name, "same");
+            assert_eq!(row.state, TaskState::Ready);
+            assert_eq!(row.polls, 0);
+        }
+
+        executor.run_ready_tasks();
+        let waiting = stats::snapshot();
+        for id in [ai, bi] {
+            let row = by_id(&waiting, id);
+            assert_eq!(row.state, TaskState::Waiting);
+            assert_eq!(row.polls, 1);
+            // The original copy retains its pre-poll state.
+            assert_eq!(by_id(&initial, id).state, TaskState::Ready);
+            assert_eq!(by_id(&initial, id).polls, 0);
+        }
+        assert_eq!(waiting, stats::snapshot());
+        let stale = saved_a.borrow().as_ref().unwrap().clone();
+        stale.wake_by_ref();
+        assert_eq!(by_id(&stats::snapshot(), ai).state, TaskState::Ready);
+        assert_eq!(by_id(&stats::snapshot(), ai).polls, 1);
+        assert_eq!(by_id(&stats::snapshot(), bi).state, TaskState::Waiting);
+        executor.run_ready_tasks();
+        assert_eq!(by_id(&stats::snapshot(), ai).state, TaskState::Ready);
+        assert_eq!(by_id(&stats::snapshot(), ai).polls, 2);
+        executor.run_ready_tasks();
+        assert_eq!(a_polls.get(), 3);
+        assert_eq!(b_polls.get(), 1);
+        assert!(stats::snapshot().iter().all(|row| row.id != ai));
+        assert_eq!(by_id(&stats::snapshot(), bi).polls, 1);
+
+        let c = Task::new(poll_fn(|_| Poll::Pending));
+        let ci = c.id;
+        assert!(executor.spawn(c));
+        assert_ne!(ci, ai);
+        executor.run_ready_tasks();
+        let before_stale_wake = stats::snapshot();
+        assert_eq!(by_id(&before_stale_wake, ci).state, TaskState::Waiting);
+        assert_eq!(by_id(&before_stale_wake, ci).polls, 1);
+        stale.wake();
+        assert_eq!(before_stale_wake, stats::snapshot());
+        executor.run_ready_tasks();
+        assert_eq!(before_stale_wake, stats::snapshot());
+        drop(executor);
+        assert!(stats::snapshot().is_empty());
+        assert_eq!(before_stale_wake.len(), 2);
+    }
+
+    #[test_case]
+    fn snapshot_capacity_and_rejected_tasks_match_live_slots() {
+        assert!(stats::snapshot().is_empty());
+        let mut executor = Executor::new();
+        for _ in 0..MAX_TASKS {
+            assert!(executor.spawn(Task::new(poll_fn(|_| Poll::Pending))));
+        }
+        let full = stats::snapshot();
+        assert_eq!(full.len(), MAX_TASKS);
+        assert!(full.iter().all(|row| row.name == "task" && row.state == TaskState::Ready && row.polls == 0));
+        for (index, row) in full.iter().enumerate() {
+            assert!(full.iter().skip(index + 1).all(|other| other.id != row.id));
+        }
+        let rejected = Task::named("rejected", async {});
+        let rejected_id = rejected.id;
+        assert!(!executor.spawn(rejected));
+        assert_eq!(full, stats::snapshot());
+        let mut other = Executor::new();
+        assert!(!other.spawn(Task::named("other", async {})));
+        assert_eq!(full, stats::snapshot());
+        executor.run_ready_tasks();
+        let waiting = stats::snapshot();
+        assert_eq!(waiting.len(), MAX_TASKS);
+        assert!(waiting.iter().all(|row| row.id != rejected_id && row.state == TaskState::Waiting && row.polls == 1));
+        assert!(full.iter().all(|row| row.state == TaskState::Ready && row.polls == 0));
+        drop(executor);
+        assert!(stats::snapshot().is_empty());
+        assert_eq!(waiting.len(), MAX_TASKS);
     }
 }
