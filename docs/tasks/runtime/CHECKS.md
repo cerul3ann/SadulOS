@@ -261,3 +261,55 @@ Review в отдельном свежем `target/OS-55-Review-a1` выполн�
 ### Независимая приёмка OS-56
 
 Review в отдельном свежем `target/OS-56-Review-a1` подтвердил 110 [ok] в каждом профиле, 105 прежних и 5 timer tests; все check/test/bootimage exit 0, те же SHA/размеры, по шесть тестовых QEMU с `-snapshot -nic none`. Реальный IRQ0/HLT deadline 19 ticks, рост tick после сна, до срока polls=1, после Future Running/2, сосед poll=1, повторный service без wake; fake deadline, re-register/once, Busy/cancel/reuse/stale owner, wrap и race прошли. На собственной qemu-power PS/2/VGA 12/12 при 128 и 12/12 при 256 МиБ в первой попытке, обе ВМ exit 0: три быстрые строки 10 мс hold + 25 мс interval, echo abc после редактирования, help 26, меню 3, mem 120/248 МиБ, Calculator 7*8=56, verify56 после Esc сохранён, dir 1 файл/8 байт. Логи `../runtime-checks/OS-56-Review-a1/build.log`, `guest-128-a1.txt`, `guest-256-a1.txt`. Сохранены шесть исходных demo SHA256. Проверен single-core, 19 ticks расчётно около 1,04 с, half-range deadline; физические миллисекунды/энергопотребление отдельно не измерены, clock и UI не введены. Review: PASS. Lead подтвердил технические границы и протокол; Coordinator разрешил завершение карточки.
+
+
+## OS-57
+
+Основа: `96da3639f1147e9b8f8db2575863b6b164694dbd`; ветка `feature/os-57-clock-task`. Изменены четыре разрешённых исходных пути src/main.rs, src/task/mod.rs, src/task/clock.rs, src/task/keyboard.rs. Прежний bounded RTC-источник src/rtc.rs, IRQ0/IRQ1 и исполнитель не изменены; визуальных часов на этом этапе ещё нет.
+
+### RED до реализации
+
+В отдельном `target/os-57-rust-red-a1` сначала написаны три теста clock/budget, затем `cargo --config ... test --offline --locked --lib` в обоих профилях. Оба cargo exit 101 с E0432 (clock API отсутствует) и E0425 (poll_scancode_batch/SCANCODE_BUDGET отсутствуют). QEMU не стартовала на RED: подтверждено отсутствие интерфейсов, не фиктивное поведение. Логи `../runtime-checks/os-57-rust-red-a1/default-red-test.log`, `qemu-power-red-test.log`, `results.json`.
+
+### Фоновая работа
+
+После heap init в main регистрируются две настоящие Future на существующем Executor: именованные desktop и clock. Clock немедленно читает прежний bounded RTC, публикует latest и следующий срок от свежего tick после чтения/публикации (19 PIT ticks, расчётно около 1,04 с). При опоздании на несколько периодов производится одно чтение, нет catch-up burst; неожиданный отказ timer завершает clock вместо busy loop/паники (clock единственный штатный waiter). RTC failure публикует `--:--:--`, следующий sample заменяет ошибку. ClockSnapshot содержит 8 ASCII-байт HH:MM:SS/placeholder и sequence, увеличивающийся на каждое реальное чтение, даже None и повтор значения; хранится только один актуальный снимок. Копия согласована под коротким Mutex, consuming AtomicWaker уведомляет одну ожидающую desktop Future после освобождения guard. Check latest sequence → register → recheck покрывает гонку и не теряет последнее обновление; несколько публикаций до poll объединяются. Desktop в одном poll_fn принимает clock updates как модель и повторно регистрирует Waker; отдельно обрабатывает до 16 raw scancode за фактический poll с Pending+selfwake при исчерпании бюджета. Декодер, меню, Terminal и RAMFS остаются у desktop, каждый scancode передаётся по прежнему маршруту. Ни clock, ни прерывания не рисуют VGA; отображение времени отложено до OS-58.
+
+### GREEN
+
+Новый `CARGO_TARGET_DIR=target/os-57-rust-a1`, полный блок [README](../../../README.md#проверка-в-изолированных-вм) в обоих профилях, каждый QEMU `-snapshot -nic none`. 110 прежних +3 новых теста, имена совпали между профилями; SHA сняты до следующей сборки.
+
+| Профиль | Код check / test / bootimage | Успешные тесты | Образ, байт | SHA256 |
+|---|---|---:|---:|---|
+| default | 0 / 0 / 0 | 113 | 955904 | `80E985E4DD20A7E6E71FFEA6BA0CDEFC9282EDAA97E5177CB0D7FD5FCC210599` |
+| qemu-power | 0 / 0 / 0 | 113 | 959488 | `43AE37FC41CB7AC893A7A16316496B75D067B9ED879F8FD423D420CA3B05B771` |
+
+Новые тесты:
+- `blog_os::task::clock_tests::fake_rtc_initial_tick_error_recovery_and_skip_late_periods`
+- `blog_os::task::clock_tests::latest_clock_signal_coalesces_and_registration_rechecks`
+- `blog_os::task::keyboard::budget_tests::scancode_budget_bounds_one_poll_and_preserves_order`
+
+Fake RTC: initial 12:34:56, следующий 12:34:57, None → --:--:--, восстановление 12:34:59, задержка пяти периодов → одно чтение 13:00:03, повтор того же RTC значения повышает sequence лишь на один. Проверены fresh deadline после задержки чтения и wrap. Fake notify: три публикации до потребления → один wake, latest sequence3, неизменная старая копия; re-arm/latest, имитация публикации между первой проверкой и register → Ready через recheck, последующая публикация будит свежую регистрацию. Тест бюджета: 33 synthetic raw bytes за три фактических вызова функции 16/16/1, ровно два self-wake, порядок сохранён; независимые PS/2 проверки ниже используют реальный ввод. Все [ok] в обоих гостевых тестовых профилях. Логи и results.json в `../runtime-checks/os-57-rust-a1/`; git diff --check exit 0. Прежние предупреждения nightly сохранены.
+
+### Реальная штатная работа без клавиш
+
+Проверен новый qemu-power образ в QEMU PC/TCG, `-snapshot -nic none` при 128 и 256 МиБ. Без введения диагностики в ядро: внешний скрипт `../runtime-checks/os-57-rust-a1/observe57.py` определил адреса по существующему ELF через portable llvm-nm (CLOCK 0x26d3b8, TIMER_TICKS 0x26e9d8, REGISTRY 0x26d3e8, размер registry 4808), QMP virtual-memory read наблюдал sequence/value, IRQ0 ticks и реальные живые TaskId/name/polls по занятому slot. ClockBus repr(C) начинается с AtomicU64 sequence; registry на данной сборке имеет 8-байтный заголовок Mutex и 100 слотов по 48 байт (name pointer/length, WakeToken, id, polls, flag), имена считываются по фактическим указателям, а остальные слоты отсутствуют. Это наблюдение разметки конкретной сборки и проверенной версии компилятора, не обещание стабильного Rust ABI. Снимки после первой публикации (sequence=1) и через ~10 секунд host monotonic; в промежутке ни одного send-key. Обе VM имели ровно desktop (ID 0) и clock (ID 1). Указанное время — наблюдённое RTC гостя, не локальная временная зона пользователя.
+
+| ОЗУ, МиБ | Host секунд | IRQ0 ticks | Sequence | RTC guest | clock ID: polls | desktop ID: polls |
+|---:|---:|---|---|---|---|---|
+| 128 | 10.016 | 3→186 (+183) | 1→10 (+9) | 22:58:10→22:58:19 | 1: 1→10 | 0: 2→11 |
+| 256 | 10.0385 | 2→184 (+182) | 1→10 (+9) | 22:58:35→22:58:44 | 1: 1→10 | 0: 2→11 |
+
+Обе VM дали ровно 9 новых обновлений за измеренный интервал, обе Future остались живыми, polls clock и desktop выросли на 9; это фактическая работа фоновой Future без постоянного самопробуждения. Сравнены все 2000 слов VGA до/после, полное совпадение (SHA256 `CC7C65D9C69147B3939962C96A0CEF0AD5618F5E567B57449BACF621FEF82B1B`); фон не менял screen. Наблюдения host/PIT не являются измерением физического энергопотребления или универсальной точности PIT.
+
+Затем в каждой VM реальный PS/2 hold 16 мс, интервал 55 мс: 12/12 echo clock1–12, Left+b вставил b (`echo ac` → `abc`), Backspace исправил `echo badx` → `bad`; help по-прежнему 26, меню по-прежнему 3 приложения, Calculator 6*7 → 42, после Esc и возврата в Terminal `clock.txt` = `Test57` сохранён. Mem при 128 МиБ: 2 региона, 126316544 байт, 120 МиБ; при 256 МиБ: 2 региона, 260534272 байт, 248 МиБ. Обе QEMU exit 0. Полные логи с ELF/snapshot/tick/poll/VGA и PS/2: `../runtime-checks/os-57-rust-a1/gui-128.log`, `gui-256.log`. Все шесть исходных demo SHA256 повторно совпали.
+
+
+Независимая приёмка: **Lead ОДОБРЕНО; Review PASS (113+113, 13/13+13/13)**. Отдельный target `OS-57-Review-a1`: все шесть команд exit 0, по 113 фактических [ok] в профиле (110 прежних +3), размеры и SHA256 совпали со сборками Rust. Review самостоятельно прочитал символы production ELF (`llvm-nm` + проверка layout по `llvm-objdump`): CLOCK 0x26d3b8, TIMER_TICKS 0x26e9d8, REGISTRY 0x26d3e8 (4808 B, запись 48 B, polls +0x20, running +0x28); через QMP только чтение памяти и VGA. Это разметка именно этой компиляции, не стабильный ABI Rust.
+
+| Память | Host monotonic | PIT ticks | sequence | RTC |
+|---|---:|---|---|---|
+| 128 МиБ | 10.0625 s | 3→185 (+182) | 1→10 (+9) | 23:01:19→23:01:28 |
+| 256 МиБ | 10.008 s | 3→185 (+182) | 1→10 (+9) | 23:01:45→23:01:54 |
+
+Обе ВМ: реальные desktop ID0 polls 2→11 и clock ID1 polls 1→10, ID/token стабильны, 0 клавиш на протяжении наблюдения. Все 2000 слов VGA совпали побайтно (SHA256 CC7C65D9C69147B3939962C96A0CEF0AD5618F5E567B57449BACF621FEF82B1B). Далее три быстрые строки повторяющихся символов (10 ms hold +25 ms interval), echo abc после правки, help 26/menu 3, mem 126316544/260534272 B = 120/248 MiB, 7*8=56, файл verify57 и dir 1/8 сохранились после Esc. Обе QEMU exit 0. Первичная 128 МиБ попытка: idle PASS (+9 за 10.016 s), ранний снимок до вывода echo; повтор с ожиданием точной строки успешно завершил оба сценария. Логи `../runtime-checks/OS-57-Review-a1/build.log`, `guest-128-a1.txt` (неполный), `guest-128-a2.txt`, `guest-256-a2.txt`, самостоятельный `observe57-review-a2.py`. Шесть прежних образов сохранили SHA256. Часы в VGA ещё не добавлены; guest RTC не гарантирует локальное время, single-core и квантование PIT, физическая точность/энергопотребление отдельно не измерены.

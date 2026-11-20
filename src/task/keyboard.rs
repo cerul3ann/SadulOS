@@ -1,3 +1,4 @@
+use super::clock;
 use crate::{
     println,
     desktop::{Desktop, MenuKey, Screen},
@@ -7,12 +8,13 @@ use crate::{
 };
 use conquer_once::spin::OnceCell;
 use core::{
+    future::poll_fn,
     pin::Pin,
     task::{Context, Poll},
 };
 use crossbeam_queue::ArrayQueue;
 use futures_util::{
-    stream::{Stream, StreamExt},
+    stream::Stream,
     task::AtomicWaker,
 };
 use pc_keyboard::{DecodedKey, HandleControl, Keyboard, ScancodeSet1, layouts};
@@ -208,6 +210,25 @@ mod tests {
     }
 }
 
+// Cap raw bytes in one actual desktop poll, including key-release bytes.
+const SCANCODE_BUDGET: usize = 16;
+
+fn poll_scancode_batch<S: Stream<Item = u8> + Unpin>(
+    input: &mut S, cx: &mut Context<'_>, mut consume: impl FnMut(u8),
+) -> Poll<()> {
+    for _ in 0..SCANCODE_BUDGET {
+        match Pin::new(&mut *input).poll_next(cx) {
+            Poll::Ready(Some(scancode)) => consume(scancode),
+            Poll::Ready(None) => return Poll::Ready(()),
+            Poll::Pending => return Poll::Pending,
+        }
+    }
+    // More input may remain; yield this entire desktop poll, without
+    // discarding bytes or letting a ready inner future reset the budget.
+    cx.waker().wake_by_ref();
+    Poll::Pending
+}
+
 /// One input task owns the decoder and both persistent states outside IRQ context.
 pub async fn run_desktop(memory_stats: MemoryStats) {
     let mut scancodes = ScancodeStream::new();
@@ -222,11 +243,59 @@ pub async fn run_desktop(memory_stats: MemoryStats) {
     let mut desktop = Desktop::new(memory_stats);
     desktop.render_menu();
 
-    while let Some(scancode) = scancodes.next().await {
-        if let Ok(Some(key_event)) = keyboard.add_byte(scancode) {
-            if let Some(key) = keyboard.process_keyevent(key_event) {
-                route(key, &mut desktop, &mut shell);
+    let mut latest_clock = clock::snapshot();
+    poll_fn(|cx| {
+        if let Poll::Ready(snapshot) = clock::poll_changed(latest_clock.sequence, cx) {
+            latest_clock = snapshot;
+            // Keep the next notification armed after consuming a value.
+            // If publication races a second registration, self-wake and
+            // reconsider it in the next bounded poll as well.
+            if let Poll::Ready(snapshot) = clock::poll_changed(latest_clock.sequence, cx) {
+                latest_clock = snapshot;
+                cx.waker().wake_by_ref();
             }
         }
+        // Clock changes are only copied into the desktop model in OS-57.
+        // The user screen is still changed exclusively by routed keys.
+        poll_scancode_batch(&mut scancodes, cx, |scancode| {
+            if let Ok(Some(key_event)) = keyboard.add_byte(scancode) {
+                if let Some(key) = keyboard.process_keyevent(key_event) {
+                    route(key, &mut desktop, &mut shell);
+                }
+            }
+        })
+    }).await;
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+    use alloc::{sync::Arc, task::Wake, vec::Vec};
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    use core::task::Waker;
+    use futures_util::stream;
+
+    struct Count(AtomicUsize);
+    impl Wake for Count {
+        fn wake(self: Arc<Self>) { self.0.fetch_add(1, Ordering::Relaxed); }
+        fn wake_by_ref(self: &Arc<Self>) { self.0.fetch_add(1, Ordering::Relaxed); }
+    }
+
+    #[test_case]
+    fn scancode_budget_bounds_one_poll_and_preserves_order() {
+        let count = Arc::new(Count(AtomicUsize::new(0)));
+        let waker = Waker::from(count.clone());
+        let mut context = Context::from_waker(&waker);
+        let mut input = stream::iter(0..(2 * SCANCODE_BUDGET + 1) as u8);
+        let mut observed = Vec::new();
+        assert_eq!(poll_scancode_batch(&mut input, &mut context, |byte| observed.push(byte)), Poll::Pending);
+        assert_eq!(observed.len(), SCANCODE_BUDGET);
+        assert_eq!(count.0.load(Ordering::Relaxed), 1);
+        assert_eq!(poll_scancode_batch(&mut input, &mut context, |byte| observed.push(byte)), Poll::Pending);
+        assert_eq!(observed.len(), 2 * SCANCODE_BUDGET);
+        assert_eq!(count.0.load(Ordering::Relaxed), 2);
+        assert_eq!(poll_scancode_batch(&mut input, &mut context, |byte| observed.push(byte)), Poll::Ready(()));
+        assert_eq!(observed, (0..(2 * SCANCODE_BUDGET + 1) as u8).collect::<Vec<_>>());
+        assert_eq!(count.0.load(Ordering::Relaxed), 2);
     }
 }

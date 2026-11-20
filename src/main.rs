@@ -8,7 +8,7 @@ extern crate alloc;
 
 #[cfg(not(test))]
 use blog_os::println;
-use blog_os::task::{Task, executor::Executor, keyboard};
+use blog_os::task::{Task, clock, executor::Executor, keyboard};
 use bootloader::{BootInfo, entry_point};
 use core::panic::PanicInfo;
 
@@ -36,6 +36,7 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
 
     let mut executor = Executor::new();
     executor.spawn(Task::named("desktop", keyboard::run_desktop(memory_stats)));
+    executor.spawn(Task::named("clock", clock::run_clock()));
     executor.run();
 }
 

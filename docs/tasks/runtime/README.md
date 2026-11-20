@@ -44,7 +44,7 @@ Executor → статистика задач → ps и Task Manager
 | [OS-54 · Объединить повторные пробуждения](OS-54_READY_QUEUE.md) | OS-53 | DONE | [103+103, QEMU 128/256](CHECKS.md#os-54) |
 | [OS-55 · Добавить учёт живых задач](OS-55_TASK_STATS.md) | OS-54 | DONE | [105+105, QEMU 128/256](CHECKS.md#os-55) |
 | [OS-56 · Организовать ожидание тиков без опроса](OS-56_TIMER_WAIT.md) | OS-55 | DONE | [110+110, QEMU 128/256](CHECKS.md#os-56) |
-| [OS-57 · Запустить фоновую задачу часов](OS-57_CLOCK_TASK.md) | OS-56 | TODO | — |
+| [OS-57 · Запустить фоновую задачу часов](OS-57_CLOCK_TASK.md) | OS-56 | DONE | [113+113, QEMU 128/256](CHECKS.md#os-57) |
 | [OS-58 · Показать живые часы в верхней панели](OS-58_LIVE_CLOCK.md) | OS-57 | TODO | — |
 | [OS-59 · Добавить команду ps](OS-59_PS_COMMAND.md) | OS-58 | TODO | — |
 | [OS-60 · Добавить окно Task Manager](OS-60_TASK_MANAGER.md) | OS-59 | TODO | — |
