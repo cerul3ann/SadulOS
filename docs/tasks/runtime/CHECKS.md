@@ -220,3 +220,44 @@ Review выполнил полный блок в свежем `target/OS-54-Revi
 ### Независимая приёмка OS-55
 
 Review в отдельном свежем `target/OS-55-Review-a1` выполнил 105 [ok] в каждом профиле, 103 прежних и 2 новых теста stats; все check/test/bootimage exit 0, SHA и размеры совпали с таблицей, по 6 тестовых QEMU в каждом профиле с `-snapshot -nic none`. На собственной qemu-power сборке PS/2/VGA 12/12 при 128 и 12/12 при 256 МиБ, обе ВМ exit 0: три быстрые строки 10 мс hold + 25 мс interval без потери повторов, echo abc после редактирования, help 26, меню 3, mem 120/248 МиБ, Calculator 7*8=56, файл verify55 после Esc сохранён, dir 1 файл/8 байт. При первой 256 МиБ попытке зафиксировано 9 PASS, но кадр калькулятора снят до результата Enter; повтор с ожиданием ответа прошёл 12/12. Логи `../runtime-checks/OS-55-Review-a1/build.log`, `guest-128-a1.txt`, `guest-256-a2.txt` (PASS), `guest-256-a1.txt` (неполный). Независимо сверены шесть исходных demo SHA256, все совпали. Review: PASS. Lead подтвердил корректность границ, алгоритма и протокола; Coordinator разрешил завершение карточки.
+
+
+## OS-56
+
+Основа: `237e1adf31334d90890772db144628c65eb6dfaa`; ветка `feature/os-56-timer-wait`. Добавлен src/task/timer.rs, изменены src/task/mod.rs, src/task/executor.rs, src/uptime.rs. IRQ0 в src/interrupts.rs не изменён: только increment существующего TickCounter и EOI. В этой карточке ещё нет дополнительной задачи clock, RTC/GUI и команд.
+
+### RED до реализации
+
+В отдельном `target/os-56-rust-red-a1` написаны пять новых тестов timer_tests и выполнен `cargo --config ... test --offline --locked --lib` в default и qemu-power. Оба cargo exit 101 с E0432 (crate::task::timer отсутствует). Это проверка отсутствующего API до реализации без фиктивной заглушки; QEMU не стартовала на RED. Логи `../runtime-checks/os-56-rust-red-a1/default-red-test.log`, `qemu-power-red-test.log`, `results.json`.
+
+### Ожидание срока
+
+Используется текущий атомарный счётчик IRQ0 через interrupts::ticks. Из uptime взята частота PIT 1193182/65536: целая задержка примерно на секунду округлена вверх, `TICKS_PER_SECOND=19` (расчётно около 1,04 с). Абсолютный deadline сравнивается по `now.wrapping_sub(deadline) < 2^63`; допустимый горизонт строго меньше половины диапазона u64, включая переход через u64::MAX. Один Timer хранит максимум одну регистрацию {owner, deadline, Waker}, owner уникален для Future и не переиспользуется при исчерпании ID. Второй Pending waiter получает явный WaitError::Busy, не затирая первого; повторный poll того же owner при изменении Waker заменяет его. Готовность и Drop отменяют только свою запись, поэтому stale cancellation не снимает новую. При уже наступившем сроке Future возвращает Ready, не занимая слот.
+
+Первичная проверка срока происходит до регистрации, вторая после; тик в промежутке разрешает срок в том же poll (без лишнего wake), более поздний тик увидит следующий service или idle recheck. Executor в начале каждого bounded pass берёт наступившую регистрацию, отпускает Mutex, затем вызывает consuming wake ровно один раз вне IRQ. Таймерная Future в ожидании не poll-ится на каждом тике. Перед сном Executor отключает IRQ, повторно проверяет готовые задачи и срок; если срок уже наступил, включает IRQ и возвращается к service, иначе enable_and_hlt (без guard). IRQ0 не обращается к RTC/VGA/heap/очереди задач; ни timer guard, ни IRQ mask не удерживаются через Future::poll/await, clone/drop/wake Waker не под registry lock.
+
+### GREEN
+
+Новый `CARGO_TARGET_DIR=target/os-56-rust-a1`; полный блок [README](../../../README.md#проверка-в-изолированных-вм) в обоих профилях, QEMU `-snapshot -nic none`. 105 прежних +5 новых тестов, одинаковые наборы имён, хеши сняты до следующей сборки.
+
+| Профиль | Код check / test / bootimage | Успешные тесты | Образ, байт | SHA256 |
+|---|---|---:|---:|---|
+| default | 0 / 0 / 0 | 110 | 941056 | `31B5A6AE7354007993410AC4393C3B8182972E21954B4D2C8F122E425273319C` |
+| qemu-power | 0 / 0 / 0 | 110 | 944128 | `DE207A78C89BDFA76BC6EF32AFCDB946CCCE7811AD33041B0C86C20706A665CF` |
+
+Новые тесты:
+- `blog_os::task::executor::timer_tests::deadline_crossing_between_check_and_registration_resolves_same_poll`
+- `blog_os::task::executor::timer_tests::fake_deadline_re_register_and_service_only_once`
+- `blog_os::task::executor::timer_tests::fake_ticks_do_not_poll_waiting_executor_task`
+- `blog_os::task::executor::timer_tests::fake_wrap_busy_cancel_and_stale_owner`
+- `blog_os::task::executor::timer_tests::real_irq_ticks_wake_executor_after_hlt_without_polling_each_tick`
+
+Проверены fake tick 100→103 (до срока 0 wake, на сроке ровно 1 и после 0 новых; latest Waker после повторной регистрации), Ready при входе на сроке и после, wrap MAX-1/MAX/0→1, Busy второго, старый owner после освобождения, Drop/cancel и повторная регистрация, wake строго один при service после срока. Подставной read пересекает deadline между первой проверкой и регистрацией: второй read завершает тот же poll, 0 дополнительных wake и 0 оставшихся регистраций. В тесте fake Executor после стартового poll (Waiting/1) четыре тика before deadline не увеличили polls, на сроке ровно один wake и второй poll с Running/2, завершившаяся запись исчезла, соседняя Future имела 1 poll. Реальный гостевой IRQ0/Executor тест ждал 19 тиков с sleep_if_idle (assert минимум один переход тика при сне); до завершения фактический polls=1, после await внутри Future Running/2 и deadline достигнут, соседняя задача poll=1, повторный service не будит завершённую задачу. Все эти проверки [ok] в обоих профилях. Тест не измерял системные миллисекунды и энергопотребление. Внешние логи и results.json в `../runtime-checks/os-56-rust-a1/`; git diff --check exit 0. Прежние предупреждения nightly сохранены.
+
+### PS/2 и VGA
+
+Новый qemu-power образ (хеш из таблицы) запущен QEMU PC/TCG при 128 и 256 МиБ с `-snapshot -nic none`; оба exit 0. В каждой VM 12/12 команд echo timer1–12, Left+b вставил b (`echo ac` → `abc`), Backspace исправил `echo badx` → `bad`; help по-прежнему 26, меню по-прежнему 3 приложения, Calculator 6*7 → 42, после Esc и возврата в Terminal `timer.txt` = `Test56` сохранён. Mem при 128 МиБ: 2 региона, 126328832 байт, 120 МиБ; при 256 МиБ: 2 региона, 260546560 байт, 248 МиБ. PS/2 hold 16 мс, интервал 55 мс. Логи `../runtime-checks/os-56-rust-a1/gui-128.log`, `gui-256.log`. В штатной сборке новая задача часов ещё не запускается: работа timer Future с реальным IRQ проверена гостевым тестовым ядром отдельно. Все шесть исходных demo SHA256 повторно совпали.
+
+### Независимая приёмка OS-56
+
+Review в отдельном свежем `target/OS-56-Review-a1` подтвердил 110 [ok] в каждом профиле, 105 прежних и 5 timer tests; все check/test/bootimage exit 0, те же SHA/размеры, по шесть тестовых QEMU с `-snapshot -nic none`. Реальный IRQ0/HLT deadline 19 ticks, рост tick после сна, до срока polls=1, после Future Running/2, сосед poll=1, повторный service без wake; fake deadline, re-register/once, Busy/cancel/reuse/stale owner, wrap и race прошли. На собственной qemu-power PS/2/VGA 12/12 при 128 и 12/12 при 256 МиБ в первой попытке, обе ВМ exit 0: три быстрые строки 10 мс hold + 25 мс interval, echo abc после редактирования, help 26, меню 3, mem 120/248 МиБ, Calculator 7*8=56, verify56 после Esc сохранён, dir 1 файл/8 байт. Логи `../runtime-checks/OS-56-Review-a1/build.log`, `guest-128-a1.txt`, `guest-256-a1.txt`. Сохранены шесть исходных demo SHA256. Проверен single-core, 19 ticks расчётно около 1,04 с, half-range deadline; физические миллисекунды/энергопотребление отдельно не измерены, clock и UI не введены. Review: PASS. Lead подтвердил технические границы и протокол; Coordinator разрешил завершение карточки.

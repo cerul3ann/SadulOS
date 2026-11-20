@@ -10,6 +10,7 @@ pub mod executor;
 pub mod keyboard;
 pub mod simple_executor;
 pub mod stats;
+pub mod timer;
 
 pub struct Task {
     id: TaskId,

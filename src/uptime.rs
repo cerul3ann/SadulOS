@@ -4,6 +4,8 @@ use core::fmt;
 
 const PIT_INPUT_HZ: u128 = 1_193_182;
 const RELOAD: u128 = 65_536;
+// Round up a one-second wait to the next whole interrupt tick.
+pub(crate) const TICKS_PER_SECOND: u64 = ((PIT_INPUT_HZ + RELOAD - 1) / RELOAD) as u64;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Uptime {

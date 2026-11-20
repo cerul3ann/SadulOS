@@ -1,4 +1,4 @@
-use super::{Task, TaskId, stats};
+use super::{Task, TaskId, stats, timer};
 use alloc::collections::BTreeMap;
 use core::{
     sync::atomic::{AtomicU64, Ordering},
@@ -132,6 +132,7 @@ impl Executor {
 
     pub fn run(&mut self) -> ! {
         loop {
+            timer::service_due();
             self.run_ready_tasks();
             self.sleep_if_idle();
         }
@@ -168,7 +169,9 @@ impl Executor {
         use x86_64::instructions::interrupts::{self, enable_and_hlt};
 
         interrupts::disable();
-        if self.is_idle() {
+        // IRQ0 may have advanced ticks after the last service. Do not
+        // sleep over an already due registration; the next pass services it.
+        if self.is_idle() && !timer::due_now() {
             enable_and_hlt();
         } else {
             interrupts::enable();
@@ -516,5 +519,224 @@ mod stat_tests {
         drop(executor);
         assert!(stats::snapshot().is_empty());
         assert_eq!(waiting.len(), MAX_TASKS);
+    }
+}
+
+#[cfg(test)]
+mod timer_tests {
+    use super::*;
+    use crate::task::timer::{self, Timer, WaitError};
+    use alloc::{boxed::Box, rc::Rc, sync::Arc, task::Wake};
+    use core::{cell::Cell, future::{Future, poll_fn}, sync::atomic::{AtomicUsize, Ordering}};
+
+    struct Witness(AtomicUsize);
+    impl Wake for Witness {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn witness() -> (Arc<Witness>, Waker) {
+        let count = Arc::new(Witness(AtomicUsize::new(0)));
+        (count.clone(), Waker::from(count))
+    }
+
+    #[test_case]
+    fn fake_deadline_re_register_and_service_only_once() {
+        let timer = Timer::new();
+        let now = Cell::new(100u64);
+        let (old_count, old) = witness();
+        let (new_count, new) = witness();
+        let mut future = Box::pin(timer.wait(103, || now.get()));
+        assert_eq!(future.as_mut().poll(&mut Context::from_waker(&old)), Poll::Pending);
+        for tick in [100, 101, 102] {
+            now.set(tick);
+            assert!(!timer.due_at(tick));
+            assert!(!timer.service_at(tick));
+        }
+        assert_eq!(future.as_mut().poll(&mut Context::from_waker(&new)), Poll::Pending);
+        assert_eq!(future.as_mut().poll(&mut Context::from_waker(&new)), Poll::Pending);
+        assert_eq!(old_count.0.load(Ordering::Relaxed), 0);
+        assert_eq!(new_count.0.load(Ordering::Relaxed), 0);
+        now.set(103);
+        assert!(timer.due_at(now.get()));
+        assert!(timer.service_at(now.get()));
+        assert!(!timer.service_at(now.get()));
+        now.set(104);
+        assert!(!timer.service_at(now.get()));
+        assert_eq!(old_count.0.load(Ordering::Relaxed), 0);
+        assert_eq!(new_count.0.load(Ordering::Relaxed), 1);
+        assert_eq!(future.as_mut().poll(&mut Context::from_waker(&new)), Poll::Ready(Ok(())));
+        assert_eq!(future.as_mut().poll(&mut Context::from_waker(&new)), Poll::Ready(Ok(())));
+
+        for deadline in [103, 104] {
+            let mut due = Box::pin(timer.wait(deadline, || now.get()));
+            assert_eq!(due.as_mut().poll(&mut Context::from_waker(&new)), Poll::Ready(Ok(())));
+            assert!(!timer.service_at(now.get()));
+        }
+    }
+
+    #[test_case]
+    fn fake_wrap_busy_cancel_and_stale_owner() {
+        let timer = Timer::new();
+        let now = Cell::new(u64::MAX - 1);
+        let (first_count, first_waker) = witness();
+        let (second_count, second_waker) = witness();
+        let mut first = Box::pin(timer.wait(1, || now.get()));
+        let mut second = Box::pin(timer.wait(2, || now.get()));
+        assert_eq!(first.as_mut().poll(&mut Context::from_waker(&first_waker)), Poll::Pending);
+        assert_eq!(second.as_mut().poll(&mut Context::from_waker(&second_waker)), Poll::Ready(Err(WaitError::Busy)));
+        for tick in [u64::MAX - 1, u64::MAX, 0] {
+            now.set(tick);
+            assert!(!timer.due_at(tick));
+            assert!(!timer.service_at(tick));
+        }
+        now.set(1);
+        assert!(timer.service_at(1));
+        assert_eq!(first_count.0.load(Ordering::Relaxed), 1);
+        assert_eq!(second_count.0.load(Ordering::Relaxed), 0);
+
+        let mut next = Box::pin(timer.wait(4, || now.get()));
+        assert_eq!(next.as_mut().poll(&mut Context::from_waker(&second_waker)), Poll::Pending);
+        // Both the completed old registration and a refused waiter own
+        // different tokens; neither destructor may cancel the new waiter.
+        assert_eq!(first.as_mut().poll(&mut Context::from_waker(&first_waker)), Poll::Ready(Ok(())));
+        drop(first);
+        drop(second);
+        now.set(3);
+        assert!(!timer.service_at(now.get()));
+        now.set(4);
+        assert!(timer.service_at(now.get()));
+        assert_eq!(second_count.0.load(Ordering::Relaxed), 1);
+        assert_eq!(next.as_mut().poll(&mut Context::from_waker(&second_waker)), Poll::Ready(Ok(())));
+
+        let mut canceled = Box::pin(timer.wait(9, || now.get()));
+        assert_eq!(canceled.as_mut().poll(&mut Context::from_waker(&first_waker)), Poll::Pending);
+        drop(canceled);
+        assert!(!timer.due_at(9));
+        assert!(!timer.service_at(9));
+        let mut replacement = Box::pin(timer.wait(9, || now.get()));
+        assert_eq!(replacement.as_mut().poll(&mut Context::from_waker(&second_waker)), Poll::Pending);
+        assert!(timer.service_at(10));
+        assert!(!timer.service_at(11));
+        assert_eq!(first_count.0.load(Ordering::Relaxed), 1);
+        assert_eq!(second_count.0.load(Ordering::Relaxed), 2);
+    }
+
+    #[test_case]
+    fn deadline_crossing_between_check_and_registration_resolves_same_poll() {
+        let timer = Timer::new();
+        let reads = Cell::new(0);
+        let (count, waker) = witness();
+        let mut future = Box::pin(timer.wait(501, || {
+            let count = reads.get();
+            reads.set(count + 1);
+            if count == 0 { 500 } else { 501 }
+        }));
+        assert_eq!(future.as_mut().poll(&mut Context::from_waker(&waker)), Poll::Ready(Ok(())));
+        assert_eq!(reads.get(), 2);
+        assert!(!timer.due_at(501));
+        assert!(!timer.service_at(501));
+        assert_eq!(count.0.load(Ordering::Relaxed), 0);
+    }
+
+    #[test_case]
+    fn fake_ticks_do_not_poll_waiting_executor_task() {
+        let manager = Rc::new(Timer::new());
+        let now = Rc::new(Cell::new(100u64));
+        let done = Rc::new(Cell::new(false));
+        let neighbor_polls = Rc::new(Cell::new(0));
+        let mut executor = Executor::new();
+        assert!(executor.spawn(Task::named("mock-timer", {
+            let manager = manager.clone();
+            let now = now.clone();
+            let done = done.clone();
+            async move {
+                assert_eq!(manager.wait(105, || now.get()).await, Ok(()));
+                let snap = stats::snapshot();
+                let row = snap.iter().find(|row| row.name == "mock-timer").unwrap();
+                assert_eq!(row.state, stats::TaskState::Running);
+                assert_eq!(row.polls, 2);
+                done.set(true);
+            }
+        })));
+        assert!(executor.spawn(Task::named("mock-neighbor", poll_fn({
+            let polls = neighbor_polls.clone();
+            move |_| {
+                polls.set(polls.get() + 1);
+                Poll::Pending
+            }
+        }))));
+        executor.run_ready_tasks();
+        for tick in 101..=104 {
+            now.set(tick);
+            assert!(!manager.service_at(tick));
+            executor.run_ready_tasks();
+            let snap = stats::snapshot();
+            let row = snap.iter().find(|row| row.name == "mock-timer").unwrap();
+            assert_eq!(row.polls, 1);
+            assert_eq!(row.state, stats::TaskState::Waiting);
+        }
+        now.set(105);
+        assert!(manager.service_at(105));
+        assert!(!manager.service_at(106));
+        executor.run_ready_tasks();
+        assert!(done.get());
+        assert_eq!(neighbor_polls.get(), 1);
+        assert!(stats::snapshot().iter().all(|row| row.name != "mock-timer"));
+    }
+
+    #[test_case]
+    fn real_irq_ticks_wake_executor_after_hlt_without_polling_each_tick() {
+        let mut executor = Executor::new();
+        let done = Rc::new(Cell::new(false));
+        let neighbor_polls = Rc::new(Cell::new(0));
+        let start = crate::interrupts::ticks();
+        let delay = timer::TICKS_PER_SECOND;
+        assert_eq!(delay, 19);
+        let deadline = start.wrapping_add(delay);
+        assert!(executor.spawn(Task::named("irq-timer", {
+            let done = done.clone();
+            async move {
+                assert_eq!(timer::wait_until(deadline).await, Ok(()));
+                assert!(timer::deadline_reached(crate::interrupts::ticks(), deadline));
+                let snap = stats::snapshot();
+                let row = snap.iter().find(|row| row.name == "irq-timer").unwrap();
+                assert_eq!(row.state, stats::TaskState::Running);
+                assert_eq!(row.polls, 2);
+                done.set(true);
+            }
+        })));
+        assert!(executor.spawn(Task::named("irq-neighbor", poll_fn({
+            let polls = neighbor_polls.clone();
+            move |_| {
+                polls.set(polls.get() + 1);
+                Poll::Pending
+            }
+        }))));
+        executor.run_ready_tasks();
+        assert!(!done.get());
+        let mut tick_sleeps = 0;
+        for _ in 0..128 {
+            if done.get() { break; }
+            let snap = stats::snapshot();
+            let row = snap.iter().find(|row| row.name == "irq-timer").unwrap();
+            assert_eq!(row.polls, 1);
+            let before = crate::interrupts::ticks();
+            executor.sleep_if_idle();
+            if crate::interrupts::ticks() != before {
+                tick_sleeps += 1;
+            }
+            timer::service_due();
+            executor.run_ready_tasks();
+        }
+        assert!(done.get());
+        assert!(tick_sleeps >= 1);
+        assert_eq!(neighbor_polls.get(), 1);
+        assert!(!timer::service_due());
+        assert!(stats::snapshot().iter().all(|row| row.name != "irq-timer"));
     }
 }
