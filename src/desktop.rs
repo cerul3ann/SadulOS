@@ -31,9 +31,17 @@ pub struct Desktop {
     calculator: Calculator,
     memory: MemoryStats,
     sample_ticks: u64,
+    clock_text: [u8; 8],
 }
 
-fn draw_base(f: &mut Frame<'_>) -> (ColorCode, ColorCode, ColorCode) {
+fn draw_clock(f: &mut Frame<'_>, text: &[u8; 8]) {
+    let face = ColorCode::new(Color::Black, Color::LightGray);
+    for (i, &byte) in text.iter().enumerate() {
+        f.cell(56 + i, 0, byte, face);
+    }
+}
+
+fn draw_base(f: &mut Frame<'_>, clock_text: &[u8; 8]) -> (ColorCode, ColorCode, ColorCode) {
     let ground = ColorCode::new(Color::LightGray, Color::Blue);
     let face = ColorCode::new(Color::Black, Color::LightGray);
     let cyan = ColorCode::new(Color::Black, Color::Cyan);
@@ -41,6 +49,7 @@ fn draw_base(f: &mut Frame<'_>) -> (ColorCode, ColorCode, ColorCode) {
     f.fill(0, 0, 80, 25, b' ', ground);
     f.fill(0, 0, 80, 1, b' ', face);
     f.text(1, 0, "SadulOS", face);
+    draw_clock(f, clock_text);
     f.text(70, 0, "VGA 80x25", face);
     f.fill(0, 24, 80, 1, b' ', cyan);
     (face, cyan, shadow)
@@ -69,7 +78,17 @@ fn field(f: &mut Frame<'_>, x: usize, y: usize, color: ColorCode, args: core::fm
 
 impl Desktop {
     pub fn new(memory: MemoryStats) -> Self {
-        Self { screen: Screen::Menu, choice: 0, calculator: Calculator::new(), memory, sample_ticks: 0 }
+        Self { screen: Screen::Menu, choice: 0, calculator: Calculator::new(), memory, sample_ticks: 0, clock_text: *b"--:--:--" }
+    }
+
+    /// The desktop is the only owner of the display. Terminal has no header:
+    /// remember the latest value there without touching any VGA cell.
+    pub(crate) fn update_clock(&mut self, text: [u8; 8]) {
+        if self.clock_text == text { return; }
+        self.clock_text = text;
+        if self.screen != Screen::Terminal {
+            with_frame(|f| draw_clock(f, &self.clock_text));
+        }
     }
 
     pub fn screen(&self) -> Screen {
@@ -108,7 +127,7 @@ impl Desktop {
 
     pub fn render_calculator(&self) {
         with_frame(|f| {
-            let (face, cyan, shadow) = draw_base(f);
+            let (face, cyan, shadow) = draw_base(f, &self.clock_text);
             f.window(16, 6, 48, 13, face, shadow);
             f.text(34, 6, " Calculator ", face);
             f.text(20, 9, "Expression:", face);
@@ -141,7 +160,7 @@ impl Desktop {
     pub fn render_system_info(&self) {
         if self.screen != Screen::SystemInfo { return; }
         with_frame(|f| {
-            let (face, cyan, shadow) = draw_base(f);
+            let (face, cyan, shadow) = draw_base(f, &self.clock_text);
             f.window(16, 6, 48, 13, face, shadow);
             f.text(33, 6, " System Info ", face);
             f.text(20, 8, "OS: SadulOS", face);
@@ -157,7 +176,7 @@ impl Desktop {
 
     pub fn render_menu(&self) {
         with_frame(|f| {
-            let (face, cyan, shadow) = draw_base(f);
+            let (face, cyan, shadow) = draw_base(f, &self.clock_text);
             f.text(1, 24, "Up/Down  Select", cyan);
             f.text(28, 24, "Enter  Open", cyan);
             f.text(59, 24, "Esc  Menu", cyan);
@@ -374,6 +393,7 @@ mod tests {
                     if y == 0 {
                         attrs = [0x70; 80];
                         overlay(&mut row, 1, b"SadulOS");
+                        overlay(&mut row, 56, b"--:--:--");
                         overlay(&mut row, 70, b"VGA 80x25");
                     } else if y == 24 {
                         attrs = [0x30; 80];
@@ -415,5 +435,58 @@ mod tests {
             });
             d.navigate(MenuKey::Down);
         }
+    }
+
+    fn vga_words() -> [u16; 2000] {
+        let _guard = crate::vga_buffer::WRITER.lock();
+        core::array::from_fn(|i| unsafe { core::ptr::read_volatile((0xb8000 + 2 * i) as *const u16) })
+    }
+
+    fn assert_clock_patch(d: &mut Desktop, from: [u8; 8], to: [u8; 8]) {
+        let before = vga_words();
+        d.update_clock(to);
+        let after = vga_words();
+        assert_ne!(before, after);
+        for i in 0..2000 {
+            if (56..64).contains(&i) {
+                assert_eq!(before[i], u16::from_le_bytes([from[i - 56], 0x70]));
+                assert_eq!(after[i], u16::from_le_bytes([to[i - 56], 0x70]));
+            } else {
+                assert_eq!(before[i], after[i], "clock update changed cell {}", i);
+            }
+        }
+        d.update_clock(to);
+        assert_eq!(after, vga_words());
+    }
+
+    #[test_case]
+    fn clock_patch_preserves_all_other_vga_cells_and_window_state() {
+        x86_64::instructions::interrupts::without_interrupts(|| {
+            let mut d = Desktop::new(MemoryStats { regions: 2, bytes: 126431232 });
+            d.render_menu();
+            assert_clock_patch(&mut d, *b"--:--:--", *b"12:34:56");
+            assert_clock_patch(&mut d, *b"12:34:56", *b"23:45:07");
+            d.navigate(MenuKey::Down);
+            d.navigate(MenuKey::Enter);
+            for &byte in b"12+3" { d.calculator_mut().push(byte); }
+            d.render_calculator();
+            assert_vga(56, 0, b"23:45:07", 0x70);
+            assert_clock_patch(&mut d, *b"23:45:07", *b"12:34:56");
+            assert_eq!(d.calculator_mut().input(), "12+3");
+            d.navigate(MenuKey::Escape);
+            d.render_menu();
+            assert_vga(56, 0, b"12:34:56", 0x70);
+            d.navigate(MenuKey::Down);
+            d.navigate(MenuKey::Enter);
+            d.render_system_info();
+            let ticks = d.sample_ticks;
+            assert_vga(56, 0, b"12:34:56", 0x70);
+            assert_clock_patch(&mut d, *b"12:34:56", *b"--:--:--");
+            assert_clock_patch(&mut d, *b"--:--:--", *b"00:00:01");
+            assert_eq!(d.sample_ticks, ticks);
+            d.navigate(MenuKey::Escape);
+            d.render_menu();
+            assert_vga(56, 0, b"00:00:01", 0x70);
+        });
     }
 }

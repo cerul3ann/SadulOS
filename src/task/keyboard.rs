@@ -229,6 +229,29 @@ fn poll_scancode_batch<S: Stream<Item = u8> + Unpin>(
     Poll::Pending
 }
 
+
+fn poll_desktop_events<S: Stream<Item = u8> + Unpin>(
+    desktop: &mut Desktop, latest_clock: &mut clock::ClockSnapshot, input: &mut S,
+    cx: &mut Context<'_>,
+    mut poll_clock: impl FnMut(u64, &mut Context<'_>) -> Poll<clock::ClockSnapshot>,
+    mut consume: impl FnMut(&mut Desktop, u8),
+) -> Poll<()> {
+    if let Poll::Ready(snapshot) = poll_clock(latest_clock.sequence, cx) {
+        *latest_clock = snapshot;
+        // Re-arm the notification after consuming the latest value. A second
+        // ready result means a publication raced registration; consider it
+        // now and self-wake to re-register on the next bounded pass.
+        if let Poll::Ready(snapshot) = poll_clock(latest_clock.sequence, cx) {
+            *latest_clock = snapshot;
+            cx.waker().wake_by_ref();
+        }
+        desktop.update_clock(latest_clock.text);
+    }
+    // Both sources are considered in the same actual poll. Clock-only
+    // notifications never scroll or redraw the terminal's input line.
+    poll_scancode_batch(input, cx, |scancode| consume(desktop, scancode))
+}
+
 /// One input task owns the decoder and both persistent states outside IRQ context.
 pub async fn run_desktop(memory_stats: MemoryStats) {
     let mut scancodes = ScancodeStream::new();
@@ -241,29 +264,19 @@ pub async fn run_desktop(memory_stats: MemoryStats) {
 
     let mut shell = Shell::new(memory_stats);
     let mut desktop = Desktop::new(memory_stats);
+    let mut latest_clock = clock::snapshot();
+    desktop.update_clock(latest_clock.text);
     desktop.render_menu();
 
-    let mut latest_clock = clock::snapshot();
     poll_fn(|cx| {
-        if let Poll::Ready(snapshot) = clock::poll_changed(latest_clock.sequence, cx) {
-            latest_clock = snapshot;
-            // Keep the next notification armed after consuming a value.
-            // If publication races a second registration, self-wake and
-            // reconsider it in the next bounded poll as well.
-            if let Poll::Ready(snapshot) = clock::poll_changed(latest_clock.sequence, cx) {
-                latest_clock = snapshot;
-                cx.waker().wake_by_ref();
-            }
-        }
-        // Clock changes are only copied into the desktop model in OS-57.
-        // The user screen is still changed exclusively by routed keys.
-        poll_scancode_batch(&mut scancodes, cx, |scancode| {
-            if let Ok(Some(key_event)) = keyboard.add_byte(scancode) {
-                if let Some(key) = keyboard.process_keyevent(key_event) {
-                    route(key, &mut desktop, &mut shell);
+        poll_desktop_events(&mut desktop, &mut latest_clock, &mut scancodes, cx,
+            clock::poll_changed, |desktop, scancode| {
+                if let Ok(Some(key_event)) = keyboard.add_byte(scancode) {
+                    if let Some(key) = keyboard.process_keyevent(key_event) {
+                        route(key, desktop, &mut shell);
+                    }
                 }
-            }
-        })
+            })
     }).await;
 }
 
@@ -297,5 +310,45 @@ mod budget_tests {
         assert_eq!(poll_scancode_batch(&mut input, &mut context, |byte| observed.push(byte)), Poll::Ready(()));
         assert_eq!(observed, (0..(2 * SCANCODE_BUDGET + 1) as u8).collect::<Vec<_>>());
         assert_eq!(count.0.load(Ordering::Relaxed), 2);
+    }
+
+    #[test_case]
+    fn ready_clock_and_scancode_are_processed_in_one_desktop_poll() {
+        use super::super::clock::{ClockBus, ClockSnapshot};
+        use crate::rtc;
+        use futures_util::StreamExt;
+        let memory = MemoryStats { regions: 0, bytes: 0 };
+        let mut desktop = Desktop::new(memory);
+        desktop.navigate(MenuKey::Down);
+        desktop.navigate(MenuKey::Enter);
+        desktop.render_calculator();
+        let mut shell = Shell::new(memory);
+        let mut keyboard = Keyboard::new(ScancodeSet1::new(), layouts::Us104Key, HandleControl::Ignore);
+        let bus = ClockBus::new();
+        let mut latest: ClockSnapshot = bus.snapshot();
+        let mut input = stream::iter([0x02u8, 0x82]).chain(stream::pending());
+        let count = Arc::new(Count(AtomicUsize::new(0)));
+        let waker = Waker::from(count.clone());
+        let mut context = Context::from_waker(&waker);
+        bus.publish(Some(rtc::Clock { year: 2026, month: 12, day: 28, hour: 12, minute: 34, second: 56 }));
+        assert_eq!(poll_desktop_events(&mut desktop, &mut latest, &mut input, &mut context,
+            |seen, cx| bus.poll_changed(seen, cx), |desktop, byte| {
+                if let Ok(Some(event)) = keyboard.add_byte(byte) {
+                    if let Some(key) = keyboard.process_keyevent(event) {
+                        route(key, desktop, &mut shell);
+                    }
+                }
+            }), Poll::Pending);
+        assert_eq!(latest.sequence, 1);
+        assert_eq!(desktop.calculator_mut().input(), "1");
+        {
+            let _guard = crate::vga_buffer::WRITER.lock();
+            for (i, &byte) in b"12:34:56".iter().enumerate() {
+                let addr = (0xb8000 + 2 * (56 + i)) as *const u16;
+                assert_eq!(unsafe { core::ptr::read_volatile(addr) }, u16::from_le_bytes([byte, 0x70]));
+            }
+        }
+        bus.publish(None);
+        assert_eq!(count.0.load(Ordering::Relaxed), 1);
     }
 }

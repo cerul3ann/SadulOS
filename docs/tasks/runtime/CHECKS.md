@@ -313,3 +313,57 @@ Fake RTC: initial 12:34:56, следующий 12:34:57, None → --:--:--, во
 | 256 МиБ | 10.008 s | 3→185 (+182) | 1→10 (+9) | 23:01:45→23:01:54 |
 
 Обе ВМ: реальные desktop ID0 polls 2→11 и clock ID1 polls 1→10, ID/token стабильны, 0 клавиш на протяжении наблюдения. Все 2000 слов VGA совпали побайтно (SHA256 CC7C65D9C69147B3939962C96A0CEF0AD5618F5E567B57449BACF621FEF82B1B). Далее три быстрые строки повторяющихся символов (10 ms hold +25 ms interval), echo abc после правки, help 26/menu 3, mem 126316544/260534272 B = 120/248 MiB, 7*8=56, файл verify57 и dir 1/8 сохранились после Esc. Обе QEMU exit 0. Первичная 128 МиБ попытка: idle PASS (+9 за 10.016 s), ранний снимок до вывода echo; повтор с ожиданием точной строки успешно завершил оба сценария. Логи `../runtime-checks/OS-57-Review-a1/build.log`, `guest-128-a1.txt` (неполный), `guest-128-a2.txt`, `guest-256-a2.txt`, самостоятельный `observe57-review-a2.py`. Шесть прежних образов сохранили SHA256. Часы в VGA ещё не добавлены; guest RTC не гарантирует локальное время, single-core и квантование PIT, физическая точность/энергопотребление отдельно не измерены.
+
+
+## OS-58
+
+Основа: `cb8ea8bda271e5ae1efc1db20e4864ee2bc21753`; ветка `feature/os-58-live-clock`. Изменены три разрешённых исходных пути src/desktop.rs, src/task/keyboard.rs, src/vga_buffer.rs (в последнем только проверка). Прежний RTC, Executor, IRQ0/IRQ1, shell, Calculator, RAMFS и команды не изменены.
+
+### RED до реализации
+
+В отдельном `target/os-58-rust-red-a1` написаны три теста: полный VGA из 2000 u16 (символ и атрибут), Terminal model-only с полным снимком/состоянием Writer и одновременно готовые ClockBus/Set1-байты. Затем `cargo --config ... test --offline --locked --lib` в обоих профилях. Оба cargo exit 101 с E0599 (нет Desktop::update_clock) и E0425 (нет poll_desktop_events); QEMU на RED не запустилась из-за отсутствующих интерфейсов. Логи `../runtime-checks/os-58-rust-red-a1/default-red-test.log`, `qemu-power-red-test.log`, `results.json`.
+
+### Отображение
+
+Desktop хранит последний clock_text из 8 ASCII-байт (начальный `--:--:--`). Единый draw_clock использует Frame::cell для строки 0, столбцов 56–63 включительно, attr 0x70. Он вызывается и в общем полном заголовке при входе/возврате в Menu, Calculator, System Info, и отдельно из update_clock при изменении текста. Равный текст не рисуется повторно, sequence всё равно принимается. В Terminal обновляется только clock_text, ни единого VGA/Writer-вызова; консольный курсор, цвет, история и команда принадлежат прежним Shell/Writer. Начальный snapshot прочитан до render_menu. В одном poll_fn функция poll_desktop_events принимает latest и повторно регистрирует clock Waker (при второй Ready selfwake), затем обрабатывает прежний ограниченный batch до 16 raw scancode в том же poll; не держит lock через Future::poll/await, нет ожидания/чтения RTC в desktop. System Info sample_ticks по-прежнему меняется только при входе/R, Calculator сохраняет состояние. Clock Future и прерывания не получили права писать VGA.
+
+### GREEN
+
+Новый `CARGO_TARGET_DIR=target/os-58-rust-a1`, полный блок [README](../../../README.md#проверка-в-изолированных-вм) в двух профилях, каждый QEMU `-snapshot -nic none`.
+
+| Профиль | Код check / test / bootimage | Успешные тесты | Образ, байт | SHA256 |
+|---|---|---:|---:|---|
+| default | 0 / 0 / 0 | 116 | 959488 | `1423E834D3EA1A2F421FA7563B629B3B59390771371B9BFA28A529335B94655F` |
+| qemu-power | 0 / 0 / 0 | 116 | 963072 | `DC3116EC7E6B30A593E02AAA2CF91F00EEA42EA66A6391C6F65C4C0464AC1BC2` |
+
+Сравнены имена [ok] с сохранённым OS-57 results.json: оба профиля сохранили все 113 прежних тестов, ровно 3 новых, ни одного пропущенного, одинаковые 116 уникальных имён. Старый full menu test изменил ожидаемые только 8 ячеек заголовка (пусто → --:--:--); остальные 1992 слова для всех трёх выборов и все проверки атрибутов сохранены. Новые тесты:
+- `blog_os::desktop::tests::clock_patch_preserves_all_other_vga_cells_and_window_state`: Menu --:--:-- → 12:34:56 → 23:45:07; Calculator 23:45:07 → 12:34:56 при выражении 12+3; System Info 12:34:56 → --:--:-- → 00:00:01, sample_ticks неизменен. Сравнение всех 2000 слов на каждом шаге, только индекс 56–63 может отличаться, все восемь проверены с attr 0x70, повтор того же текста оставляет все слова прежними; вход/выход рисует последний текст.
+- `blog_os::vga_buffer::terminal_clock_update_is_model_only_and_preserves_writer`: Terminal со строкой history entry, draft echo ac, положение Writer 10, attr 0x0a; два различных обновления сохраняют позицию, цвет и все 2000 ScreenChar. Возврат в Menu показывает 23:45:07. История Shell проверена реальным вводом ниже.
+- `blog_os::task::keyboard::budget_tests::ready_clock_and_scancode_are_processed_in_one_desktop_poll`: действительный ClockBus и поток Set1 0x02/0x82, декодер и route в той же production-функции poll_desktop_events, одна итерация poll: sequence1, на VGA 12:34:56 attr0x70, Calculator ввёл 1; последующая публикация None пробуждает повторно зарегистрированный Waker один раз. Подставной источник времени/байтов только в тесте.
+
+Все три [ok] в обоих гостевых тестовых профилях, логи `../runtime-checks/os-58-rust-a1/{default,qemu-power}-{check,test,bootimage}.log`, results.json, git diff --check exit 0. Прежние warnings nightly остаются.
+
+### Реальный PS/2/VGA в QEMU
+
+Power-образ из собственной сборки, QEMU PC/TCG, `-snapshot -nic none`. Внешний `observe58.py` читает 2000 u16 VGA через QMP, сохраняет все кадры в `vga-{128,256}-{menu,calc,info,terminal}-{before,after}.bin` по 4000 B и SHA256 в логах. По ELF этой сборки llvm-nm определён CLOCK 0x26d8b8 (48 B), read-only QMP читает sequence/value, сверяет sequence до/после и реальные 8 ASCII-байт с VGA (не стабильный Rust ABI). Никаких изменений гостевого кода ради наблюдения. При входе и на Esc актуальные sequence/text совпали с CLOCK. Между снимками каждого статического экрана не отправлены клавиши; весь VGA сравнён, атрибуты заголовка 0x70, изменились только перечисленные индексы строки 0.
+
+| ОЗУ | Menu | Calculator (введено 12+3) | System Info | Ticks до/после R |
+|---|---|---|---|---|
+| 128 МиБ | 23:11:02→23:11:03, [63] | 23:11:03→23:11:04, [63] | 23:11:04→23:11:05, [63] | 44→44 без R, затем 59 |
+| 256 МиБ | 23:11:38→23:11:39, [63] | 23:11:39→23:11:40, [62,63] | 23:11:40→23:11:41, [63] | 44→44 без R, затем 58 |
+
+В обеих ВМ Calculator выражение 12+3_ осталось в той же позиции, Enter выдал 15. Menu/Calculator/Info sequence на idle шаге росли 1→2, 2→3, 3→4 соответственно. Изменение цвета/соседних слов и полный redraw от часов не наблюдались, вне восьми ячеек полное совпадение. В обеих ВМ Terminal: color 0a, echo first, echo second, history точно эти три команды; draft echo ac (Left перед c), видимая каретка атрибут 0x70 в столбце 10, соседний attr 0x0a. За 10.0 s host monotonic без клавиш CLOCK sequence7→16 (+9) при полном совпадении всех 2000 VGA слов (оба кадра обеих ВМ SHA256 `5D8EDBDA524D39CCD628FF10F5AB005E7158DDE5970B1C3B29FC8A827D4E9093`). Ввод b и Enter без восстановления/перезагрузки дал abc; history после — те же три строки плюс echo abc. Это подтверждает сохранность draft/cursor/color/history, не только пикселей. После 12/12 echo live1–12, исправления Backspace badx→bad, help ровно 26 команд, меню 3 приложения; mem 128: 126308352 B, 2 региона/120 MiB; 256: 260526080 B, 2 региона/248 MiB. touch/write live.txt Test58, Esc: Menu сразу latest seq28/23:11:30 (128) и seq27/23:12:05 (256), при повторном входе type live.txt вернул Test58. Обе QEMU и скрипты exit 0; логи `../runtime-checks/os-58-rust-a1/gui-128.log`, `gui-256.log`. Все 16 бинарных снимков сохранены вне Git.
+
+Шесть прежних demo SHA256 повторно совпали. Ограничения: single-core, 19 PIT ticks на период, наблюдаемое время — RTC конкретного гостя, физические точность/энергопотребление не измерены. Ошибка RTC/placeholder проверены fake test, реальное отключение RTC не моделировалось; ps/Task Manager не добавлены, две штатные задачи сохранены.
+
+
+### Независимая приёмка OS-58
+
+**Lead ОДОБРЕНО; Review PASS (116+116, 27/27+27/27)**. В отдельном `target/OS-58-Review-a1` выполнены оба полных блока README: 6 exit 0, те же SHA256/размеры, 113 прежних +3 новых [ok], шесть тестовых изолированных QEMU на профиль. Независимый QMP/ELF observer проверил собственные power-образы на 128 и 256 МиБ с первой попытки, оба exit 0. На обоих Menu/Calculator/Info sequence 1→2/2→3/3→4, latest matched CLOCK snapshot.
+
+| Память | Clock Menu → Calc → Info (до/после) | Изменившиеся индексы Menu/Calc/Info | Ticks static → R |
+|---|---|---|---|
+| 128 МиБ | 23:13:09→10→11→12 | [62,63] / [63] / [63] | 44→44 →58 |
+| 256 МиБ | 23:13:40→41→42→43 | [63] / [63] / [63] | 42→42 →59 |
+
+Все остальные VGA слова неизменны, attr0x70; выражение 12+3_ сохранилось, Enter15. Terminal 10 s без клавиш, на обеих ВМ seq8→17; все 2000 u16 одинаковы (SHA256 `5D8EDBDA524D39CCD628FF10F5AB005E7158DDE5970B1C3B29FC8A827D4E9093`), caret col10 attr0x70, соседний attr0x0a. Draft echo ac + Left, затем b→abc и history точно прежние три строки + echo abc. Также три быстрые строки повторяющихся символов (10 ms hold +25 ms interval), Backspace, help26/menu3, mem 126308352/260526080 B=120/248 MiB, RAMFS verify58 сохранился после Esc; Menu сразу latest seq27/28. Реальные desktop ID0/clock ID1 в registry данной сборки: начальные polls 3/2, конечные 602/29 (128) и 604/30 (256); стабильные token и идентификаторы. Логи `../runtime-checks/OS-58-Review-a1/build.log`, `guest-128-a1.txt`, `guest-256-a1.txt`, независимый `observe58-review.py`, 18 raw кадров ×4000 B (включая Info R), сравнены 16 пар. Шесть прежних demo SHA совпали, ограничения сохранены; ошибка RTC проверена тестовым источником. Review и Lead сверили исходники, RED, GREEN, полный VGA и CHECKS; Coordinator разрешил завершение карточки.

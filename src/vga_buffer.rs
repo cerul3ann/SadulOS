@@ -714,3 +714,42 @@ fn test_println_output() {
         }
     });
 }
+
+#[test_case]
+fn terminal_clock_update_is_model_only_and_preserves_writer() {
+    use crate::{desktop::{Desktop, MenuKey, Screen}, stats::MemoryStats};
+    x86_64::instructions::interrupts::without_interrupts(|| {
+        let mut d = Desktop::new(MemoryStats { regions: 0, bytes: 0 });
+        d.navigate(MenuKey::Enter);
+        assert_eq!(d.screen(), Screen::Terminal);
+        let old_color = WRITER.lock().color_code;
+        set_terminal_color(0x0a);
+        clear_screen();
+        crate::println!("history entry");
+        prompt();
+        input_line("echo ac", 6, true);
+        let before = {
+            let w = WRITER.lock();
+            assert_eq!(w.column_position, 10);
+            assert_eq!(w.color_code, ColorCode(0x0a));
+            core::array::from_fn::<_, 2000, _>(|i| w.buffer.chars[i / 80][i % 80].read())
+        };
+        d.update_clock(*b"12:34:56");
+        d.update_clock(*b"23:45:07");
+        {
+            let mut w = WRITER.lock();
+            assert_eq!(w.column_position, 10);
+            assert_eq!(w.color_code, ColorCode(0x0a));
+            for i in 0..2000 {
+                assert_eq!(before[i], w.buffer.chars[i / 80][i % 80].read(), "terminal cell {}", i);
+            }
+            w.color_code = old_color;
+        }
+        d.navigate(MenuKey::Escape);
+        d.render_menu();
+        let writer = WRITER.lock();
+        for (i, &byte) in b"23:45:07".iter().enumerate() {
+            assert_eq!(writer.buffer.chars[0][56+i].read(), expected(byte, ColorCode(0x70)));
+        }
+    });
+}
