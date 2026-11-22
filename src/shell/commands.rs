@@ -28,6 +28,7 @@ pub(super) const GROUPS: &[&[Command]] = &[
         command("sysinfo", "sysinfo", "Show version, CPU, uptime and usable memory at boot."),
         command("date", "date", "Show the guest RTC date (YYYY-MM-DD, years 2000-2099)."),
         command("time", "time", "Show the guest RTC time (HH:MM:SS)."),
+        command("ps", "ps", "List live tasks and executor poll counts."),
     ],
     &[
         command("calc", "calc EXPR", "Evaluate a two-operand expression (up to 24 characters)."),

@@ -12,6 +12,16 @@ pub enum TaskState {
     Waiting,
 }
 
+impl TaskState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ready => "Ready",
+            Self::Running => "Running",
+            Self::Waiting => "Waiting",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TaskSnapshot {
     pub id: TaskId,
@@ -28,6 +38,12 @@ pub struct TaskSnapshots {
 }
 
 impl TaskSnapshots {
+    /// Sort this owned copy even when reused slots are out of ID order.
+    /// No registry lock, IRQ mask or allocation is involved.
+    pub fn sort_by_id(&mut self) {
+        self.rows.sort_unstable_by_key(|row| row.map(|task| task.id));
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = &TaskSnapshot> {
         self.rows.iter().flatten()
     }

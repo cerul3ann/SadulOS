@@ -367,3 +367,54 @@ Power-образ из собственной сборки, QEMU PC/TCG, `-snapsh
 | 256 МиБ | 23:13:40→41→42→43 | [63] / [63] / [63] | 42→42 →59 |
 
 Все остальные VGA слова неизменны, attr0x70; выражение 12+3_ сохранилось, Enter15. Terminal 10 s без клавиш, на обеих ВМ seq8→17; все 2000 u16 одинаковы (SHA256 `5D8EDBDA524D39CCD628FF10F5AB005E7158DDE5970B1C3B29FC8A827D4E9093`), caret col10 attr0x70, соседний attr0x0a. Draft echo ac + Left, затем b→abc и history точно прежние три строки + echo abc. Также три быстрые строки повторяющихся символов (10 ms hold +25 ms interval), Backspace, help26/menu3, mem 126308352/260526080 B=120/248 MiB, RAMFS verify58 сохранился после Esc; Menu сразу latest seq27/28. Реальные desktop ID0/clock ID1 в registry данной сборки: начальные polls 3/2, конечные 602/29 (128) и 604/30 (256); стабильные token и идентификаторы. Логи `../runtime-checks/OS-58-Review-a1/build.log`, `guest-128-a1.txt`, `guest-256-a1.txt`, независимый `observe58-review.py`, 18 raw кадров ×4000 B (включая Info R), сравнены 16 пар. Шесть прежних demo SHA совпали, ограничения сохранены; ошибка RTC проверена тестовым источником. Review и Lead сверили исходники, RED, GREEN, полный VGA и CHECKS; Coordinator разрешил завершение карточки.
+
+
+## OS-59
+
+Основа: `fa525513136beee3adc4e6208c48e9cfe612e4e0`; ветка `feature/os-59-ps-command`. Изменены три разрешённых источника src/shell.rs, src/shell/commands.rs, src/task/stats.rs. Executor, IRQ, clock, desktop, RAMFS и heap не изменены; Task Manager ещё не добавлен.
+
+### RED до реализации
+
+В отдельном `target/os-59-rust-red-a1` написаны три теста: реальный пустой/одиночный/полный снимок (100 задач) и инвертированный порядок слотов после reuse; max-u64 ID/POLLS, предел имени, все состояния; help/Tab/аргумент с проверкой неизменности registry. Оба `cargo --config ... test --offline --locked --lib` exit 101 с E0425: отсутствуют ps_output и ps_task_line. QEMU RED не запустилась из-за отсутствующих интерфейсов. Логи `../runtime-checks/os-59-rust-red-a1/default-red-test.log`, `qemu-power-red-test.log`, results.json.
+
+### Реализация
+
+Одна запись `ps` в уже существующей metadata GROUPS (системный ряд) используется help/help ps и Tab. Dispatch с пустым аргументом получает один действительный copied `task::stats::snapshot()`. Непустой аргумент даёт строго `Usage: ps` до вызова snapshot, без действий над задачами. После возврата snapshot guard и IRQ mask уже сняты. Только локальная копия сортируется in-place по TaskId (не по номеру слота), unused None пропускаются итератором. Для единой текстовой формы TaskState::as_str возвращает Ready/Running/Waiting. Header ID NAME STATE POLLS, каждая строка 74 колонки (20 для целого u64 ID, 24 printable ASCII для имени, 7 state, 20 для полного u64 polls, три разделителя). Нет обрезания числовых полей; нестандартный label берёт максимум первые 24 символа, не-ASCII/непечатные заменяются ?, без разрыва UTF-8/новой строки и изменений имени или ID в registry. Пустой снимок выводит только header, полный выводит все 100 строк+header через прежний Output::Formatted (обычная прокрутка Terminal), без промежуточного heap-буфера и без блокировки при форматировании. Реальное desktop во время собственного poll может быть Running; clock Ready или Waiting. POLLS — вызовы Future::poll, не PID/процесс/время CPU. Окна не считаются задачами.
+
+### GREEN
+
+Новый `CARGO_TARGET_DIR=target/os-59-rust-a1`, полный блок [README](../../../README.md#проверка-в-изолированных-вм) в обоих профилях, каждый QEMU `-snapshot -nic none`.
+
+| Профиль | Код check / test / bootimage | Успешные тесты | Образ, байт | SHA256 |
+|---|---|---:|---:|---|
+| default | 0 / 0 / 0 | 119 | 1030656 | `B3552323146A353F572D3EC560C531D2FBA08E0A6653791C37448E45DFB977D1` |
+| qemu-power | 0 / 0 / 0 | 119 | 1033728 | `EC709B8403D00B0F72A0F7C522F9BE516D2B883D9ED328CC6F650E99210EB1DD` |
+
+Сравнены [ok] имена с OS-58 results.json: все 116 прежних сохранены, ни одного потерянного, 3 новых, оба профиля имеют одинаковые 119 уникальных имён. Из старого теста shell_commands_report_only_supported_commands_and_preserve_arguments изменён лишь ожидаемый системный ряд help, добавлен один ps; тест unique ASCII topic остаётся прежним. Новые:
+- `blog_os::shell::tests::ps_formats_empty_single_full_and_reused_slot_actual_snapshots`: header без фиктивной строки на пустом, одиночный действительный Executor task, два разных реальных ID с одинаковым именем (старый слот освобождён, новый ID в меньшем слоте, исходный порядок строго инвертирован), полный 100 distinct TaskId через обратный порядок spawn. Сопоставлены все выводимые поля с копией фактических metadata сортированной отдельно, каждая строка ≤80 колонок; snapshot до/после одинаков, после Drop задач нет.
+- `blog_os::shell::tests::ps_row_fits_vga_without_truncating_ids_or_poll_counts`: контролируемые u64::MAX ID и polls полностью 18446744073709551615, все три состояния, длинное имя ограничено 24, ровно 74 колонки; a + newline + Unicode Ж + b → a??b; контрольное значение только тест formatter, не фиктивный runtime.
+- `blog_os::shell::tests::ps_is_one_help_topic_completes_and_rejects_argument_without_mutating_tasks`: 27 metadata, help ps две ожидаемые строки, p→ps единственный match, actual witness task, обычные ps и ps extra отдают ожидаемые строки, copied snapshot до/после равен; после Drop пусто.
+
+Все три [ok] в обоих гостевых тестовых профилях. Логи `../runtime-checks/os-59-rust-a1/{default,qemu-power}-{check,test,bootimage}.log`, results.json. Краткий разрыв связи во время сборки: при восстановлении проверены все шесть завершённых логов/result, процессы отсутствовали, повторной сборки не потребовалось. git diff --check exit 0, прежние warnings nightly остаются.
+
+### Реальный ps и регрессия в QEMU
+
+Power-образ собственной сборки, QEMU PC/TCG, `-snapshot -nic none` при 128 и 256 МиБ. Внешний `observe59.py` по ELF этой сборки (llvm-nm) определил REGISTRY 0x276668/4808 B, READY_SLOTS 0x277930/800 B, CLOCK 0x276638/48 B. QMP virtual-memory read: 8 B header, 100 ×48 B rows (name pointer/length, token, ID, polls, flag), два чтения registry для стабильности; проверка соответствия token в 100 atomic ready slots, фактические имена по указателям и state из running/ready. Разметка конкретной компиляции не стабильный ABI Rust, гостевой код для наблюдения не изменён. Перед и после команд фактические idle state Waiting, при выводе desktop Running. Напечатанные счётчики попали между измеренными значениями до и после (ввод клавиш и wake могут увеличить счётчики). В обеих ВМ изначально только desktop ID0/token0x80/polls2 и clock ID1/token0x101/polls1.
+
+| ОЗУ | ps первый desktop / clock | Registry before→after desktop / clock | Host idle | Actual clock polls idle | ps второй desktop / clock | Registry before→after desktop / clock |
+|---|---|---|---:|---|---|---|
+| 128 МиБ | Running 36 / Waiting 2 | 31→37 / 2→3 | 5.078 s | 3→7 (+4) | Running 46 / Waiting 7 | 41→48 / 7→8 |
+| 256 МиБ | Running 36 / Waiting 2 | 31→36 / 2→2 | 5.078 s | 2→7 (+5) | Running 46 / Waiting 7 | 41→47 / 7→8 |
+
+В обеих ВМ ровно три строки таблицы (header + две реальные задачи), все по 74 колонки, increasing ID 0,1. При втором ps clock polls вырос 2→7; ≥5 s без клавиш реально росли polls clock и desktop, все 2000 слов Terminal VGA без изменения (SHA256 `D373E6D569B21B2A6CE2326D222FE58A1B0268C4A7BB391596AE4EBB0B9A68C0`). `ps extra` ответил Usage: ps; те же имена/ID/token, никакой новой задачи. Числа polls могут меняться из-за штатного ввода/таймера, unit test выше отдельно подтвердил точное равенство registry при недопустимом аргументе без polling. Help ровно 27 уникальных имён, help ps — ps и List live tasks and executor poll counts., реальный PS/2 p + Tab завершил ps.
+
+Обе ВМ: color 0a, echo first, draft echo ac + Left, все 2000 u16 VGA за 10.016 s совпали, marker col10 attr0x70 и соседний attr0x0a, затем b и Enter дали abc. History точно help, help ps, ps, ps, ps extra, color 0a, echo first, echo abc. 12/12 echo pslive1–12, Backspace badx→bad. Menu 3 приложения, часы менялись только в индексе 63 и совпадали с CLOCK; Calculator незавершённое 7*8 не изменилось при обновлении времени (полное сравнение VGA, только индекс63), Enter→56. После Calculator/menu вернулись в Terminal, те же две задачи/ID/token; mem 128: 126242816 B/2 regions/120 MiB; 256: 260460544 B/2 regions/248 MiB. RAMFS touch/write ps.txt Test59, после Esc и возврата type Test59, dir 1 файл/6 байт. Финальные actual registry polls desktop636/clock34 (128) и 635/33 (256), обе Waiting, те же ID/token. Обе VM/scripts exit 0 с первой попытки, GUI128 завершилась в фоне при кратком разрыве связи, полный лог/exit получены после восстановления. Логи `../runtime-checks/os-59-rust-a1/gui-128.log`, `gui-256.log`, `observe59.py`; все 6 старых demo SHA256 повторно совпали.
+
+Ограничения: single-core, 100 bounded live tasks; это наблюдение вызовов Future::poll, не доля времени CPU и не PID. Физическое время/энергопотребление не измерены, Task Manager и новые процессы/потоки не введены.
+
+
+### Независимая приёмка OS-59
+
+**Lead ОДОБРЕНО; Review PASS (119+119, 22/22+22/22)**. Отдельный свежий target `OS-59-Review-a1`, оба полных блока README: 116 прежних +3 новых [ok], 6 exit 0, те же SHA256/размеры, по шесть изолированных тестовых QEMU на профиль. Независимый QMP/ELF observer на собственной power-сборке, 128/256 МиБ с первой попытки, оба exit 0. В каждой ВМ первый ps: desktop ID0 Running 37, clock ID1 Waiting 3 (registry до/после desktop36→38, clock3→3), второй ps: desktop Running48, clock Waiting8 (registry desktop43→49, clock8→8). За 5.047 s (128) и 5.063 s (256) без клавиш actual clock polls3→8, все 2000 u16 VGA одинаковы. Ровно 74 колонки каждой строки по возрастанию ID 0,1. ps extra Usage: ps, stable token0x80/0x101, новых задач нет (unit test с exact immutable snapshot), help ровно 27 уникальных имён, help ps две строки, реальный p + Tab → ps.
+
+Menu 3, изменение CLOCK только индекс63; Terminal color0a/caret/draft сохраняются при 2 s idle, insert abc/Backspace badx→bad, Calculator42 и clock-only patch; RAMFS verify59 и dir 1 файл/8 B после Esc. Mem 126242816/260460544 B =120/248 MiB. Финальный registry ровно те же две задачи/ID/token, polls desktop295/clock20 (128), desktop296/clock21 (256), обе Waiting. Логи `../runtime-checks/OS-59-Review-a1/build.log`, `guest-128-a1.txt`, `guest-256-a1.txt`, самостоятельный `observe59-review.py` и raw VGA. Шесть прежних demo SHA совпали. Review и Lead сверили исходники, RED, GREEN и CHECKS; no guest instrumentation, single-core/100 bounded tasks, нет CPU%/PID окон/Task Manager. Coordinator разрешил завершение карточки.

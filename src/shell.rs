@@ -146,6 +146,32 @@ fn clock_output(command: &str, clock: Option<crate::rtc::Clock>, mut emit: impl 
     }
 }
 
+
+fn ps_task_line(
+    id: u64, name: &str, state: crate::task::stats::TaskState, polls: u64,
+    mut emit: impl for<'a> FnMut(Output<'a>),
+) {
+    // At most 24 printable ASCII cells for the label, even for an unusually
+    // long or non-ASCII static task name. The registry name/identity is unchanged.
+    let mut label = [b' '; 24];
+    for (cell, ch) in label.iter_mut().zip(name.chars()) {
+        *cell = if (' '..='~').contains(&ch) { ch as u8 } else { b'?' };
+    }
+    let label = core::str::from_utf8(&label).expect("ASCII task label");
+    // 20 decimal ID + 24 name + 7 state + 20 decimal polls + 3 spaces = 74.
+    // The full u64 values fit without wrapping or truncation.
+    emit(Output::Formatted(format_args!("{:<20} {} {:<7} {:>20}", id, label, state.as_str(), polls)));
+}
+
+fn ps_output(mut snapshot: crate::task::stats::TaskSnapshots, mut emit: impl for<'a> FnMut(Output<'a>)) {
+    // Sort only the owned bounded copy, outside the registry lock and IRQ mask.
+    snapshot.sort_by_id();
+    emit(Output::Formatted(format_args!("{:<20} {:<24} {:<7} {:>20}", "ID", "NAME", "STATE", "POLLS")));
+    for row in snapshot.iter() {
+        ps_task_line(row.id.as_u64(), row.name, row.state, row.polls, &mut emit);
+    }
+}
+
 fn memory_line(memory: &MemoryStats) -> Output<'static> {
     Output::MemoryLine { regions: memory.regions, bytes: memory.bytes, mib: memory.bytes / BYTES_PER_MIB }
 }
@@ -294,6 +320,10 @@ impl Shell {
                                 emit(Output::Error(message));
                             }
                         }
+                        "ps" if argument.is_empty() => {
+                            ps_output(crate::task::stats::snapshot(), &mut emit);
+                        }
+                        "ps" => emit(Output::Error("Usage: ps")),
                         "dir" => files::dir(&self.files, argument, &mut emit),
                         "touch" => files::touch(&mut self.files, argument, &mut emit),
                         "write" => files::write(&mut self.files, argument, &mut emit),
@@ -839,7 +869,7 @@ mod tests {
     fn shell_commands_report_only_supported_commands_and_preserve_arguments() {
         let mut shell = Shell::new(TEST_MEMORY);
         let mut output = TestOutput::new();
-        assert_text_rows(&mut shell, "help", &["help echo clear about ticks mem history", "ver uptime cpu sysinfo date time", "calc menu color neofetch", "reboot shutdown", "dir touch write type del rename copy"]);
+        assert_text_rows(&mut shell, "help", &["help echo clear about ticks mem history", "ver uptime cpu sysinfo date time ps", "calc menu color neofetch", "reboot shutdown", "dir touch write type del rename copy"]);
         output.submit(&mut shell, "echo  one  two");
         assert_eq!(output.last_response(), b"one  two");
         output.submit(&mut shell, "about");
@@ -1191,5 +1221,123 @@ mod tests {
         assert_eq!(line.as_str().as_bytes(), expected);
         assert!(!line.push(b'Z'));
         assert_eq!(line.as_str().as_bytes(), expected);
+    }
+
+    fn ps_rows(snapshot: crate::task::stats::TaskSnapshots) -> alloc::vec::Vec<alloc::string::String> {
+        let mut rows = alloc::vec::Vec::new();
+        super::ps_output(snapshot, |output| match output {
+            Output::TextLine(s) => rows.push(alloc::string::String::from(s)),
+            Output::Formatted(args) => rows.push(alloc::fmt::format(args)),
+            _ => panic!("unexpected ps output"),
+        });
+        rows
+    }
+
+    fn assert_ps_matches_snapshot(snapshot: crate::task::stats::TaskSnapshots) {
+        use alloc::vec::Vec;
+        use crate::task::stats::TaskState;
+        let rows = ps_rows(snapshot);
+        assert_eq!(rows.len(), 1 + snapshot.len());
+        assert_eq!(rows[0].split_whitespace().collect::<Vec<_>>(), ["ID", "NAME", "STATE", "POLLS"]);
+        let mut expected = snapshot.iter().collect::<Vec<_>>();
+        expected.sort_unstable_by_key(|row| row.id);
+        for (line, row) in rows[1..].iter().zip(expected) {
+            assert!(line.len() <= 80 && line.bytes().all(|b| (b' '..=b'~').contains(&b)));
+            let fields: Vec<_> = line.split_whitespace().collect();
+            assert_eq!(fields.len(), 4);
+            assert_eq!(fields[0].parse::<u64>().unwrap(), row.id.as_u64());
+            assert_eq!(fields[1], row.name);
+            let expected_state = match row.state {
+                TaskState::Ready => "Ready",
+                TaskState::Running => "Running",
+                TaskState::Waiting => "Waiting",
+            };
+            assert_eq!(fields[2], expected_state);
+            assert_eq!(fields[3].parse::<u64>().unwrap(), row.polls);
+        }
+    }
+
+    #[test_case]
+    fn ps_formats_empty_single_full_and_reused_slot_actual_snapshots() {
+        use crate::task::{Task, executor::Executor, stats};
+        use core::future::pending;
+        assert!(stats::snapshot().is_empty());
+        assert_ps_matches_snapshot(stats::snapshot());
+        let mut first = Executor::new();
+        assert!(first.spawn(Task::named("first", pending())));
+        let single = stats::snapshot();
+        assert_eq!(single.len(), 1);
+        assert_ps_matches_snapshot(single);
+        assert_eq!(stats::snapshot(), single);
+
+        let mut second = Executor::new();
+        assert!(second.spawn(Task::named("same", pending())));
+        drop(first);
+        assert!(second.spawn(Task::named("same", pending())));
+        let reused = stats::snapshot();
+        let mut raw = reused.iter();
+        assert!(raw.next().unwrap().id > raw.next().unwrap().id);
+        assert_ps_matches_snapshot(reused);
+        assert_eq!(stats::snapshot(), reused);
+        drop(second);
+        assert!(stats::snapshot().is_empty());
+
+        let mut full = Executor::new();
+        let tasks: alloc::vec::Vec<_> = (0..100).map(|_| Task::named("same", pending())).collect();
+        for task in tasks.into_iter().rev() { assert!(full.spawn(task)); }
+        let snapshot = stats::snapshot();
+        assert_eq!(snapshot.len(), 100);
+        assert_ps_matches_snapshot(snapshot);
+        assert_eq!(stats::snapshot(), snapshot);
+        drop(full);
+        assert!(stats::snapshot().is_empty());
+    }
+
+    #[test_case]
+    fn ps_row_fits_vga_without_truncating_ids_or_poll_counts() {
+        use crate::task::stats::TaskState;
+        use alloc::vec::Vec;
+        let name = "abcdefghijklmnopqrstuvwxyz0123456789";
+        for (state, expected) in [(TaskState::Ready,"Ready"), (TaskState::Running,"Running"), (TaskState::Waiting,"Waiting")] {
+            let mut rows = Vec::new();
+            super::ps_task_line(u64::MAX, name, state, u64::MAX, |output| match output {
+                Output::Formatted(args) => rows.push(alloc::fmt::format(args)),
+                _ => panic!("expected formatted row"),
+            });
+            assert_eq!(rows.len(), 1);
+            let row = &rows[0];
+            assert_eq!(row.len(), 74);
+            assert!(row.bytes().all(|b| (b' '..=b'~').contains(&b)));
+            assert_eq!(row.split_whitespace().collect::<Vec<_>>(), ["18446744073709551615","abcdefghijklmnopqrstuvwx",expected,"18446744073709551615"]);
+        }
+        let mut rows = Vec::new();
+        super::ps_task_line(42, "a\n\u{0416}b", TaskState::Ready, 9, |output| match output {
+            Output::Formatted(args) => rows.push(alloc::fmt::format(args)),
+            _ => panic!("expected formatted row"),
+        });
+        assert_eq!(rows[0].split_whitespace().collect::<Vec<_>>(), ["42","a??b","Ready","9"]);
+    }
+
+    #[test_case]
+    fn ps_is_one_help_topic_completes_and_rejects_argument_without_mutating_tasks() {
+        use crate::task::{Task, executor::Executor, stats};
+        assert_eq!(super::commands::all().count(), 27);
+        let mut shell = Shell::new(TEST_MEMORY);
+        assert_text_rows(&mut shell, "help ps", &["ps", "List live tasks and executor poll counts."]);
+        shell.handle_char('p', |_| {});
+        shell.complete(|_| panic!("ps must be the unique completion"));
+        assert_eq!(shell.line.as_str(), "ps");
+        assert_eq!(shell.cursor, 2);
+        shell.cancel_input();
+        let mut executor = Executor::new();
+        assert!(executor.spawn(Task::named("witness", core::future::pending())));
+        let before = stats::snapshot();
+        let expected = ps_rows(before);
+        let rows = expected.iter().map(|s| s.as_str()).collect::<alloc::vec::Vec<_>>();
+        assert_text_rows(&mut shell, "ps", &rows);
+        assert_text_rows(&mut shell, "ps extra", &["Usage: ps"]);
+        assert_eq!(stats::snapshot(), before);
+        drop(executor);
+        assert!(stats::snapshot().is_empty());
     }
 }
