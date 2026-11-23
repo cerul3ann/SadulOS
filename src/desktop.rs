@@ -9,6 +9,7 @@ pub enum Screen {
     Terminal,
     Calculator,
     SystemInfo,
+    TaskManager,
 }
 
 #[derive(Clone, Copy)]
@@ -19,10 +20,11 @@ pub enum MenuKey {
     Escape,
 }
 
-const APPS: [(Screen, &str); 3] = [
+const APPS: [(Screen, &str); 4] = [
     (Screen::Terminal, "Terminal"),
     (Screen::Calculator, "Calculator"),
     (Screen::SystemInfo, "System Info"),
+    (Screen::TaskManager, "Task Manager"),
 ];
 
 pub struct Desktop {
@@ -76,6 +78,37 @@ fn field(f: &mut Frame<'_>, x: usize, y: usize, color: ColorCode, args: core::fm
     out.write_fmt(args).expect("infallible VGA field");
 }
 
+
+const TASK_ROWS: usize = 10;
+const TASK_FIRST_ROW: usize = 8;
+const TASK_X: usize = 3;
+const TASK_WIDTH: usize = 74;
+
+fn draw_task_row(
+    f: &mut Frame<'_>, y: usize, id: u64, name: &str,
+    state: crate::task::stats::TaskState, polls: u64, face: ColorCode,
+) {
+    // Same limits and fields as ps; preserve complete decimal u64 values.
+    let mut label = [b' '; 24];
+    for (cell, ch) in label.iter_mut().zip(name.chars()) {
+        *cell = if (' '..='~').contains(&ch) { ch as u8 } else { b'?' };
+    }
+    let label = core::str::from_utf8(&label).expect("ASCII task label");
+    field(f, TASK_X, y, face, format_args!("{:<20} {} {:<7} {:>20}", id, label, state.as_str(), polls));
+}
+
+fn draw_task_rows(f: &mut Frame<'_>, snapshot: &crate::task::stats::TaskSnapshots, face: ColorCode) {
+    // Erase stale rows/tails before drawing the bounded visible prefix of the
+    // sorted copy. The count makes truncation explicit rather than hiding tasks.
+    f.fill(TASK_X, TASK_FIRST_ROW, TASK_WIDTH, TASK_ROWS, b' ', face);
+    for (i, row) in snapshot.iter().take(TASK_ROWS).enumerate() {
+        draw_task_row(f, TASK_FIRST_ROW + i, row.id.as_u64(), row.name, row.state, row.polls, face);
+    }
+    let total = snapshot.len();
+    f.fill(TASK_X, 19, TASK_WIDTH, 1, b' ', face);
+    field(f, TASK_X, 19, face, format_args!("Showing {} of {}", total.min(TASK_ROWS), total));
+}
+
 impl Desktop {
     pub fn new(memory: MemoryStats) -> Self {
         Self { screen: Screen::Menu, choice: 0, calculator: Calculator::new(), memory, sample_ticks: 0, clock_text: *b"--:--:--" }
@@ -84,6 +117,13 @@ impl Desktop {
     /// The desktop is the only owner of the display. Terminal has no header:
     /// remember the latest value there without touching any VGA cell.
     pub(crate) fn update_clock(&mut self, text: [u8; 8]) {
+        // A new clock publication refreshes task counters even when the RTC
+        // text has not changed. All other screens retain OS-58 semantics.
+        if self.screen == Screen::TaskManager {
+            self.clock_text = text;
+            self.refresh_task_manager();
+            return;
+        }
         if self.clock_text == text { return; }
         self.clock_text = text;
         if self.screen != Screen::Terminal {
@@ -174,6 +214,35 @@ impl Desktop {
         });
     }
 
+
+    /// The table reads one owned snapshot before acquiring the VGA lock.
+    pub fn render_task_manager(&self) {
+        if self.screen != Screen::TaskManager { return; }
+        let mut snapshot = crate::task::stats::snapshot();
+        snapshot.sort_by_id();
+        with_frame(|f| {
+            let (face, cyan, shadow) = draw_base(f, &self.clock_text);
+            f.window(1, 4, 78, 17, face, shadow);
+            f.text(33, 4, " Task Manager ", face);
+            field(f, TASK_X, 6, face, format_args!("{:<20} {:<24} {:<7} {:>20}", "ID", "NAME", "STATE", "POLLS"));
+            draw_task_rows(f, &snapshot, face);
+            f.text(1, 24, "R  Refresh", cyan);
+            f.text(28, 24, "Esc  Menu", cyan);
+        });
+    }
+
+    /// Refresh only the visible clock/table, never another screen or the shell.
+    pub(crate) fn refresh_task_manager(&self) {
+        if self.screen != Screen::TaskManager { return; }
+        let mut snapshot = crate::task::stats::snapshot();
+        snapshot.sort_by_id();
+        with_frame(|f| {
+            let face = ColorCode::new(Color::Black, Color::LightGray);
+            draw_clock(f, &self.clock_text);
+            draw_task_rows(f, &snapshot, face);
+        });
+    }
+
     pub fn render_menu(&self) {
         with_frame(|f| {
             let (face, cyan, shadow) = draw_base(f, &self.clock_text);
@@ -209,9 +278,13 @@ mod tests {
         assert_eq!(d.selected(), Screen::Terminal);
         assert!(!d.navigate(MenuKey::Escape));
         assert!(d.navigate(MenuKey::Up));
+        assert_eq!(d.selected(), Screen::TaskManager);
+        assert!(d.navigate(MenuKey::Up));
         assert_eq!(d.selected(), Screen::SystemInfo);
         assert!(d.navigate(MenuKey::Down));
-        for app in [Screen::Terminal, Screen::Calculator, Screen::SystemInfo].iter() {
+        assert_eq!(d.selected(), Screen::TaskManager);
+        assert!(d.navigate(MenuKey::Down));
+        for app in [Screen::Terminal, Screen::Calculator, Screen::SystemInfo, Screen::TaskManager].iter() {
             assert_eq!(d.selected(), *app);
             assert!(d.navigate(MenuKey::Enter));
             assert_eq!(d.screen(), *app);
@@ -303,6 +376,7 @@ mod tests {
         let mut d = Desktop::new(MemoryStats { regions: 2, bytes: 126431232 });
         assert!(!d.refresh_info('R'));
         d.navigate(MenuKey::Up);
+        d.navigate(MenuKey::Up);
         let before = crate::interrupts::ticks();
         d.navigate(MenuKey::Enter);
         assert!(d.sample_ticks >= before && d.sample_ticks <= crate::interrupts::ticks());
@@ -334,6 +408,7 @@ mod tests {
             });
         }
         let mut d = Desktop::new(MemoryStats { regions: usize::MAX, bytes: u64::MAX });
+        d.navigate(MenuKey::Up);
         d.navigate(MenuKey::Up);
         d.navigate(MenuKey::Enter);
         // Controlled snapshots for exact formatting; real ticks are tested separately.
@@ -379,9 +454,10 @@ mod tests {
     }
 
     #[test_case]
+    // Historical test name retained; now includes the fourth choice as well.
     fn menu_draws_all_three_choices_in_guest_vga() {
         let mut d = Desktop::new(MemoryStats { regions: 0, bytes: 0 });
-        for selected in 0..3 {
+        for selected in 0..4 {
             x86_64::instructions::interrupts::without_interrupts(|| {
                 d.render_menu();
                 // The test runner is sequential. Exclude a writer while reading
@@ -416,8 +492,8 @@ mod tests {
                             row[57] = b'|';
                         }
                     }
-                    if (11..=13).contains(&y) {
-                        let labels: [&[u8]; 3] = [b"Terminal", b"Calculator", b"System Info"];
+                    if (11..=14).contains(&y) {
+                        let labels: [&[u8]; 4] = [b"Terminal", b"Calculator", b"System Info", b"Task Manager"];
                         overlay(&mut row, 29, labels[y - 11]);
                         if y == 11 + selected {
                             row[26] = b'>';
@@ -488,5 +564,123 @@ mod tests {
             d.render_menu();
             assert_vga(56, 0, b"00:00:01", 0x70);
         });
+    }
+
+    #[test_case]
+    fn task_manager_four_menu_choices_and_twenty_entries_keep_selection() {
+        use crate::task::{Task, executor::Executor, stats};
+        let mut executor = Executor::new();
+        assert!(executor.spawn(Task::named("one", core::future::pending())));
+        assert!(executor.spawn(Task::named("two", core::future::pending())));
+        let initial = stats::snapshot();
+        let mut d = Desktop::new(MemoryStats { regions: 0, bytes: 0 });
+        let apps = [Screen::Terminal, Screen::Calculator, Screen::SystemInfo, Screen::TaskManager];
+        for app in apps {
+            assert_eq!(d.selected(), app);
+            assert!(d.navigate(MenuKey::Down));
+        }
+        assert_eq!(d.selected(), Screen::Terminal);
+        for app in apps.iter().rev() {
+            assert!(d.navigate(MenuKey::Up));
+            assert_eq!(d.selected(), *app);
+        }
+        assert_eq!(d.selected(), Screen::Terminal);
+        d.navigate(MenuKey::Up);
+        for _ in 0..20 {
+            assert_eq!(d.selected(), Screen::TaskManager);
+            d.navigate(MenuKey::Enter);
+            assert_eq!(d.screen(), Screen::TaskManager);
+            d.render_task_manager();
+            assert_eq!(stats::snapshot(), initial);
+            assert!(d.navigate(MenuKey::Escape));
+            d.render_menu();
+            assert_eq!(d.selected(), Screen::TaskManager);
+            let before = vga_words();
+            d.refresh_task_manager();
+            assert_eq!(before, vga_words());
+        }
+        assert_eq!(stats::snapshot(), initial);
+        drop(executor);
+        assert!(stats::snapshot().is_empty());
+    }
+
+    fn task_manager_row(y: usize) -> [u8; 74] {
+        let words = vga_words();
+        core::array::from_fn(|i| words[y * 80 + 3 + i] as u8)
+    }
+
+    #[test_case]
+    fn task_manager_live_sorted_rows_and_shrinking_tail_are_bounded() {
+        use crate::task::{Task, executor::Executor, stats};
+        let mut fixed = Executor::new();
+        assert!(fixed.spawn(Task::named("short", core::future::pending())));
+        let mut many = Executor::new();
+        let tasks: alloc::vec::Vec<_> = (0..11).map(|_| Task::named("abcdefghijklmnopqrstuvwxyz", core::future::pending())).collect();
+        for task in tasks.into_iter().rev() { assert!(many.spawn(task)); }
+        let snapshot = stats::snapshot();
+        assert_eq!(snapshot.len(), 12);
+        let mut d = Desktop::new(MemoryStats { regions: 0, bytes: 0 });
+        d.navigate(MenuKey::Up);
+        d.navigate(MenuKey::Enter);
+        assert_eq!(d.screen(), Screen::TaskManager);
+        d.render_task_manager();
+        assert_vga(1, 4, b"+-", 0x70);
+        assert_vga(77, 4, b"-+", 0x70);
+        assert_vga(1, 20, b"+-", 0x70);
+        assert_vga(77, 20, b"-+", 0x70);
+        assert_vga(3, 6, b"ID", 0x70);
+        assert_vga(24, 6, b"NAME", 0x70);
+        assert_vga(49, 6, b"STATE", 0x70);
+        assert_vga(72, 6, b"POLLS", 0x70);
+        assert_vga(3, 19, b"Showing 10 of 12", 0x70);
+        let mut rows: alloc::vec::Vec<_> = snapshot.iter().collect();
+        rows.sort_unstable_by_key(|r| r.id);
+        for (i, row) in rows.iter().take(10).enumerate() {
+            let text = task_manager_row(8 + i);
+            let text = core::str::from_utf8(&text).unwrap();
+            let parts: alloc::vec::Vec<_> = text.split_whitespace().collect();
+            assert_eq!(parts.len(), 4);
+            assert_eq!(parts[0].parse::<u64>().unwrap(), row.id.as_u64());
+            assert_eq!(parts[1], &row.name[..row.name.len().min(24)]);
+            assert_eq!(parts[2], "Ready");
+            assert_eq!(parts[3], "0");
+            assert_vga(1, 8 + i, b"|", 0x70);
+            assert_vga(78, 8 + i, b"|", 0x70);
+        }
+        let full = vga_words();
+        assert_eq!(stats::snapshot(), snapshot);
+        drop(many);
+        d.refresh_task_manager();
+        let shrunk = vga_words();
+        assert_vga(3, 19, b"Showing 1 of 1  ", 0x70);
+        for y in 9..18 { assert_vga(3, y, &[b' '; 74], 0x70); }
+        for i in 0..2000 {
+            let (x,y) = (i%80,i/80);
+            if !(3..77).contains(&x) || !((8..18).contains(&y) || y==19) {
+                assert_eq!(full[i], shrunk[i], "outside manager rows: {}", i);
+            }
+        }
+        drop(fixed);
+        d.refresh_task_manager();
+        for y in 8..18 { assert_vga(3, y, &[b' '; 74], 0x70); }
+        assert_vga(3, 19, b"Showing 0 of 0  ", 0x70);
+    }
+
+    #[test_case]
+    fn task_manager_maximum_numeric_fields_and_long_name_stay_inside_last_row() {
+        use crate::task::stats::TaskState;
+        let face = ColorCode::new(Color::Black, Color::LightGray);
+        let ground = ColorCode::new(Color::LightGray, Color::Blue);
+        with_frame(|f| f.fill(0,0,80,25,b'.',ground));
+        let base=vga_words();
+        with_frame(|f| draw_task_row(f, 17, u64::MAX, "abcdefghijklmnopqrstuvwxyz\n", TaskState::Waiting, u64::MAX, face));
+        let after=vga_words();
+        for i in 0..2000 {
+            if !(17*80+3..17*80+77).contains(&i) { assert_eq!(base[i],after[i]); }
+        }
+        assert_vga(3,17,b"18446744073709551615",0x70);
+        assert_vga(24,17,b"abcdefghijklmnopqrstuvwx",0x70);
+        assert_vga(49,17,b"Waiting",0x70);
+        assert_vga(57,17,b"18446744073709551615",0x70);
     }
 }

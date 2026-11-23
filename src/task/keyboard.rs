@@ -96,6 +96,7 @@ fn route(key: DecodedKey, desktop: &mut Desktop, shell: &mut Shell) {
                 Screen::Menu => desktop.render_menu(),
                 Screen::Calculator => desktop.render_calculator(),
                 Screen::SystemInfo => desktop.render_system_info(),
+                Screen::TaskManager => desktop.render_task_manager(),
                 Screen::Terminal => {
                     // Frame drawing never changes the ordinary writer's color.
                     vga_buffer::clear_screen();
@@ -129,6 +130,11 @@ fn route(key: DecodedKey, desktop: &mut Desktop, shell: &mut Shell) {
         Screen::SystemInfo => {
             if let Unicode(ch) = key {
                 if desktop.refresh_info(ch) { desktop.render_system_info(); }
+            }
+        }
+        Screen::TaskManager => {
+            if matches!(key, Unicode('r' | 'R')) {
+                desktop.refresh_task_manager();
             }
         }
     }
@@ -350,5 +356,80 @@ mod budget_tests {
         }
         bus.publish(None);
         assert_eq!(count.0.load(Ordering::Relaxed), 1);
+    }
+
+    #[test_case]
+    fn manager_clock_same_text_r_and_escape_route_updates_only_active_window() {
+        use super::super::clock::ClockBus;
+        use crate::task::{Task, executor::Executor, stats};
+        use crate::rtc;
+        use futures_util::StreamExt;
+        use pc_keyboard::{DecodedKey::{RawKey,Unicode}, KeyCode};
+        fn words() -> [u16;2000] {
+            let _guard = crate::vga_buffer::WRITER.lock();
+            core::array::from_fn(|i| unsafe { core::ptr::read_volatile((0xb8000+2*i) as *const u16) })
+        }
+        fn has_name(y:usize, name:&[u8]) {
+            let frame=words();
+            for (i,&byte) in name.iter().enumerate() {
+                assert_eq!(frame[y*80+24+i],u16::from_le_bytes([byte,0x70]));
+            }
+        }
+        let memory=MemoryStats { regions: 0, bytes: 0 };
+        let mut desktop=Desktop::new(memory);
+        let mut shell=Shell::new(memory);
+        let mut tasks=Executor::new();
+        assert!(tasks.spawn(Task::named("first",core::future::pending())));
+        route(RawKey(KeyCode::ArrowUp),&mut desktop,&mut shell);
+        route(Unicode('\n'),&mut desktop,&mut shell);
+        assert_eq!(desktop.screen(), Screen::TaskManager);
+        has_name(8,b"first");
+        assert!(tasks.spawn(Task::named("second",core::future::pending())));
+        let bus=ClockBus::new();
+        let mut latest=bus.snapshot();
+        let count=Arc::new(Count(AtomicUsize::new(0)));
+        let waker=Waker::from(count);
+        let mut context=Context::from_waker(&waker);
+        let mut keyboard=Keyboard::new(ScancodeSet1::new(), layouts::Us104Key, HandleControl::Ignore);
+        // Same displayed unavailable clock value, a new published sequence.
+        bus.publish(None);
+        let mut empty=stream::pending::<u8>();
+        assert_eq!(poll_desktop_events(&mut desktop,&mut latest,&mut empty,&mut context,
+            |seen,cx|bus.poll_changed(seen,cx),|_,_|panic!("no keys")),Poll::Pending);
+        assert_eq!(latest.sequence,1);
+        has_name(9,b"second");
+        assert!(tasks.spawn(Task::named("third",core::future::pending())));
+        // A genuine Set1 R and its release refresh without a clock event.
+        let mut input=stream::iter([0x13u8,0x93]).chain(stream::pending());
+        assert_eq!(poll_desktop_events(&mut desktop,&mut latest,&mut input,&mut context,
+            |seen,cx|bus.poll_changed(seen,cx),|desktop,byte|{
+                if let Ok(Some(event))=keyboard.add_byte(byte) {
+                    if let Some(key)=keyboard.process_keyevent(event){route(key,desktop,&mut shell);}
+                }
+            }),Poll::Pending);
+        has_name(10,b"third");
+        let before=stats::snapshot();
+        // Both clock and PS/2 Escape ready in the same actual poll.
+        bus.publish(Some(rtc::Clock { year:2026,month:12,day:28,hour:12,minute:34,second:56 }));
+        let mut escape=stream::iter([0x01u8,0x81]).chain(stream::pending());
+        assert_eq!(poll_desktop_events(&mut desktop,&mut latest,&mut escape,&mut context,
+            |seen,cx|bus.poll_changed(seen,cx),|desktop,byte|{
+                if let Ok(Some(event))=keyboard.add_byte(byte) {
+                    if let Some(key)=keyboard.process_keyevent(event){route(key,desktop,&mut shell);}
+                }
+            }),Poll::Pending);
+        assert_eq!(desktop.screen(),Screen::Menu);
+        assert_eq!(desktop.selected(),Screen::TaskManager);
+        let old=words();
+        bus.publish(None);
+        assert_eq!(poll_desktop_events(&mut desktop,&mut latest,&mut empty,&mut context,
+            |seen,cx|bus.poll_changed(seen,cx),|_,_|panic!("no keys")),Poll::Pending);
+        let new=words();
+        assert_ne!(old,new);
+        for i in 0..2000 {
+            if !(56..64).contains(&i) {assert_eq!(old[i],new[i],"stale manager redraw at {}",i);}
+        }
+        assert_eq!(stats::snapshot(),before);
+        drop(tasks);
     }
 }
