@@ -739,4 +739,196 @@ mod timer_tests {
         assert!(!timer::service_due());
         assert!(stats::snapshot().iter().all(|row| row.name != "irq-timer"));
     }
+
+    #[test_case]
+    fn real_timer_and_genuine_scancode_ready_before_one_pass_duplicate_wakes_coalesce() {
+        use crate::task::keyboard::{self, ScancodeStream};
+        use core::{cell::RefCell, pin::Pin};
+        use alloc::vec::Vec;
+        use futures_util::stream::Stream;
+        use pc_keyboard::{DecodedKey, Keyboard, ScancodeSet1, layouts, HandleControl};
+
+        assert!(stats::snapshot().is_empty());
+        // This is the only library test that initializes the production
+        // ScancodeStream; key bytes enter through the real IRQ-facing queue.
+        let mut input = ScancodeStream::new();
+        let mut decoder = Keyboard::new(ScancodeSet1::new(), layouts::Us104Key, HandleControl::Ignore);
+        let letters = Rc::new(RefCell::new(Vec::new()));
+        let raw = Rc::new(Cell::new(0usize));
+        let key_saved = Rc::new(RefCell::new(None::<Waker>));
+        let timer_saved = Rc::new(RefCell::new(None::<Waker>));
+        let key_done = Rc::new(Cell::new(0));
+        let timer_done = Rc::new(Cell::new(0));
+        let deadline = crate::interrupts::ticks().wrapping_add(timer::TICKS_PER_SECOND);
+        let mut executor = Executor::new();
+
+        assert!(executor.spawn(Task::named("regression-keys", {
+            let letters = letters.clone();
+            let raw = raw.clone();
+            let saved = key_saved.clone();
+            let done = key_done.clone();
+            poll_fn(move |cx| {
+                *saved.borrow_mut() = Some(cx.waker().clone());
+                loop {
+                    match Pin::new(&mut input).poll_next(cx) {
+                        Poll::Pending => break,
+                        Poll::Ready(Some(byte)) => {
+                            raw.set(raw.get() + 1);
+                            if let Some(event) = decoder.add_byte(byte).unwrap() {
+                                if let Some(DecodedKey::Unicode(ch)) = decoder.process_keyevent(event) {
+                                    letters.borrow_mut().push(ch);
+                                }
+                            }
+                        }
+                        Poll::Ready(None) => panic!("PS/2 stream closed"),
+                    }
+                }
+                if raw.get() == 4 {
+                    let s = stats::snapshot();
+                    let row = s.iter().find(|r| r.name == "regression-keys").unwrap();
+                    assert_eq!((row.state, row.polls), (stats::TaskState::Running, 2));
+                    done.set(done.get() + 1);
+                    Poll::Ready(())
+                } else {
+                    assert_eq!(raw.get(), 0);
+                    Poll::Pending
+                }
+            })
+        })));
+        assert!(executor.spawn(Task::named("regression-timer", {
+            let saved = timer_saved.clone();
+            let done = timer_done.clone();
+            async move {
+                let mut wait = Box::pin(timer::wait_until(deadline));
+                assert_eq!(poll_fn(|cx| {
+                    *saved.borrow_mut() = Some(cx.waker().clone());
+                    wait.as_mut().poll(cx)
+                }).await, Ok(()));
+                assert!(timer::deadline_reached(crate::interrupts::ticks(), deadline));
+                let s = stats::snapshot();
+                let row = s.iter().find(|r| r.name == "regression-timer").unwrap();
+                assert_eq!((row.state, row.polls), (stats::TaskState::Running, 2));
+                done.set(done.get() + 1);
+            }
+        })));
+
+        executor.run_ready_tasks();
+        assert_eq!(stats::snapshot().len(), 2);
+        assert!(stats::snapshot().iter().all(|r| r.state == stats::TaskState::Waiting && r.polls == 1));
+        assert!(executor.is_idle());
+        let mut sleeps = 0;
+        // Real IRQ0 ticks advance, but the Timer and key source stay pending
+        // until deliberately made ready before the same executor pass.
+        for _ in 0..128 {
+            if timer::due_now() { break; }
+            let start = crate::interrupts::ticks();
+            executor.sleep_if_idle();
+            if crate::interrupts::ticks() != start { sleeps += 1; }
+            assert!(stats::snapshot().iter().all(|r| r.polls == 1));
+        }
+        assert!(sleeps > 0 && timer::due_now());
+        // Set1 a make, a break, b make, b break. Queue notification and timer
+        // service both ready before a single bounded pass.
+        for byte in [0x1e, 0x9e, 0x30, 0xb0] { keyboard::add_scancode(byte); }
+        assert!(timer::service_due());
+        assert!(!timer::service_due());
+        assert!(stats::snapshot().iter().all(|r| r.state == stats::TaskState::Ready && r.polls == 1));
+        let key_waker = key_saved.borrow().as_ref().unwrap().clone();
+        let timer_waker = timer_saved.borrow().as_ref().unwrap().clone();
+        for _ in 0..1000 {
+            key_waker.wake_by_ref();
+            timer_waker.wake_by_ref();
+        }
+        assert_eq!(executor.tasks.values().filter(|t| t.token.is_ready()).count(), 2);
+        executor.run_ready_tasks();
+        assert_eq!((key_done.get(), timer_done.get(), raw.get()), (1, 1, 4));
+        assert_eq!(letters.borrow().as_slice(), &['a', 'b']);
+        assert!(stats::snapshot().is_empty());
+        for _ in 0..1000 { key_waker.wake_by_ref(); timer_waker.wake_by_ref(); }
+        assert!(!timer::service_due() && executor.is_idle());
+        executor.run_ready_tasks();
+        assert_eq!((key_done.get(), timer_done.get(), raw.get()), (1, 1, 4));
+        assert_eq!(letters.borrow().as_slice(), &['a', 'b']);
+    }
+
+    #[test_case]
+    fn cancel_pending_executor_timer_restart_reuses_slot_without_stale_wake_or_old_deadline() {
+        use core::cell::RefCell;
+        fn waiting_task(
+            name: &'static str, deadline: u64, manager: Rc<Timer>, now: Rc<Cell<u64>>,
+            saved: Rc<RefCell<Option<Waker>>>, completions: Rc<Cell<usize>>,
+        ) -> Task {
+            Task::named(name, async move {
+                let mut wait = Box::pin(manager.wait(deadline, || now.get()));
+                assert_eq!(poll_fn(|cx| {
+                    *saved.borrow_mut() = Some(cx.waker().clone());
+                    wait.as_mut().poll(cx)
+                }).await, Ok(()));
+                let snapshot = stats::snapshot();
+                let row = snapshot.iter().find(|r| r.name == name).unwrap();
+                assert_eq!((row.state, row.polls), (stats::TaskState::Running, 2));
+                completions.set(completions.get() + 1);
+            })
+        }
+
+        assert!(stats::snapshot().is_empty());
+        let manager = Rc::new(Timer::new());
+        let now = Rc::new(Cell::new(100u64));
+        let old_saved = Rc::new(RefCell::new(None::<Waker>));
+        let old_done = Rc::new(Cell::new(0));
+        let mut old = Executor::new();
+        let task = waiting_task("cancelled", 105, manager.clone(), now.clone(), old_saved.clone(), old_done.clone());
+        let old_id = task.id;
+        assert!(old.spawn(task));
+        let old_token = old.tasks.get(&old_id).unwrap().token;
+        old.run_ready_tasks();
+        let s = stats::snapshot();
+        let first = s.iter().next().unwrap();
+        assert_eq!((first.state, first.polls), (stats::TaskState::Waiting, 1));
+        let stale = old_saved.borrow().as_ref().unwrap().clone();
+        // Destroy the actual pending Future and its timer registration before
+        // the deadline. The old Waker survives to exercise slot generation.
+        drop(old);
+        assert!(stats::snapshot().is_empty());
+        assert!(!manager.due_at(105));
+        assert_eq!(old_done.get(), 0);
+
+        let new_saved = Rc::new(RefCell::new(None::<Waker>));
+        let new_done = Rc::new(Cell::new(0));
+        let mut replacement = Executor::new();
+        let task = waiting_task("restarted", 110, manager.clone(), now.clone(), new_saved.clone(), new_done.clone());
+        let new_id = task.id;
+        assert!(replacement.spawn(task));
+        let new_token = replacement.tasks.get(&new_id).unwrap().token;
+        assert_ne!(old_id, new_id);
+        assert_eq!(old_token.slot_index(), new_token.slot_index());
+        assert!(old_token != new_token);
+        replacement.run_ready_tasks();
+        let pending = stats::snapshot();
+        let row = pending.iter().next().unwrap();
+        assert_eq!((row.state, row.polls), (stats::TaskState::Waiting, 1));
+        for tick in 101..110 {
+            now.set(tick);
+            for _ in 0..1000 { stale.wake_by_ref(); }
+            // In particular tick105 is the cancelled deadline; the new
+            // registration must be untouched and no extra poll must occur.
+            assert!(!manager.service_at(tick));
+            replacement.run_ready_tasks();
+            assert_eq!(stats::snapshot(), pending);
+        }
+        now.set(110);
+        assert!(manager.service_at(110));
+        assert!(!manager.service_at(110));
+        let new_waker = new_saved.borrow().as_ref().unwrap().clone();
+        for _ in 0..1000 { stale.wake_by_ref(); new_waker.wake_by_ref(); }
+        assert_eq!(replacement.tasks.values().filter(|t| t.token.is_ready()).count(), 1);
+        replacement.run_ready_tasks();
+        assert_eq!((old_done.get(), new_done.get()), (0, 1));
+        assert!(stats::snapshot().is_empty() && replacement.is_idle());
+        now.set(111);
+        assert!(!manager.service_at(111));
+        stale.wake(); new_waker.wake();
+        replacement.run_ready_tasks();
+        assert_eq!((old_done.get(), new_done.get()), (0, 1));
+    }
 }

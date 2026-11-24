@@ -48,7 +48,7 @@ Executor → статистика задач → ps и Task Manager
 | [OS-58 · Показать живые часы в верхней панели](OS-58_LIVE_CLOCK.md) | OS-57 | DONE | [116+116, QEMU 128/256](CHECKS.md#os-58) |
 | [OS-59 · Добавить команду ps](OS-59_PS_COMMAND.md) | OS-58 | DONE | [119+119, QEMU 128/256](CHECKS.md#os-59) |
 | [OS-60 · Добавить окно Task Manager](OS-60_TASK_MANAGER.md) | OS-59 | DONE | [123+123, QEMU 128/256](CHECKS.md#os-60) |
-| [OS-61 · Проверить совместную работу ввода и таймера](OS-61_RUNTIME_REGRESSION.md) | OS-60 | TODO | — |
+| [OS-61 · Проверить совместную работу ввода и таймера](OS-61_RUNTIME_REGRESSION.md) | OS-60 | DONE | [125+125, QEMU 128/256](CHECKS.md#os-61) |
 | [OS-62 · Выпустить версию с диспетчером задач](OS-62_RUNTIME_RELEASE.md) | OS-61 | TODO | — |
 
 ## Порядок приёмки
