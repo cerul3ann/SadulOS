@@ -535,3 +535,71 @@ Color 0a, draft echo ac, Left (caret col10 attr0x70, соседний attr0x0a).
 | 256 МиБ | 30/30 | 330 | 26.671 / 12.37 | +486 | +26 | +686 / +26 |
 
 Каждый из 30 raw кадров на каждой ВМ независимо декодирован: точные command/one response/new prompt; история ровно echo r6123…r6130 в порядке, Up и Down возвращает пустой draft. 72 принят, 73-й sentinel q отвергнут, p+Tab→ps и actual registry, color0a/caret70, все 2000 слов неизменны на переходе seq133→134; вставка/Backspace/повторная вставка дали один abc. Mem120/248, menu/Calc42/System Info R Ticks2569→2586 (128),2568→2585 (256), Task Manager polls/clock bounded после ввода, RAMFS сохранена. Финальный registry desktop ID0/token128 и clock ID1/token257, обе Waiting, polls2127/139 и2128/139. 80 raw VGA frames ×4000 B (включая 60 numbered echo); логи `../runtime-checks/OS-61-Review-a1/build.log`, `guest-128-a1.txt`, `guest-256-a1.txt`, `observe61-review.py`. Lead и Review проверили также 72 raw frames Rust завершённого повтора, сверили SHA/diffs idle/72/73/draft и exact echo responses; исходная host Unicode ошибка и отдельный повтор отражены. Source diff ровно +192 cfg(test), без production changes. Шесть прежних demo SHA совпали. Физическая точность/энергопотребление не измерялись; Coordinator разрешил завершение карточки.
+
+
+## OS-62
+
+Основа выпуска: `6df4548575b73d76beadcd46bfa292bd330fb3be` (принятая OS-61); отдельная ветка `feature/os-62-runtime-release`. Карточка release-only: исходники не менялись, искусственный RED не нужен. Перед изменением README и копированием образа проверены HEAD/ветка/чистое дерево, отсутствие demo/runtime.bin, git check-ignore и SHA256 шести исходных demo. Все шесть значений точно совпали с OS-53. Никаких сборок поверх прежнего target или образов.
+
+### Свежий прогон и локальный выпуск
+
+Новый `CARGO_TARGET_DIR=target/os-62-rust-a1`, весь [блок двух профилей](../../../README.md#проверка-в-изолированных-вм) до редактирования документации; каждый QEMU `-snapshot -nic none`.
+
+| Профиль | Код check/test/bootimage | [ok] | Образ, байт | SHA256 |
+|---|---|---:|---:|---|
+| default | 0/0/0 | 125 | 1042944 | `CD8B598D1BB24EE5332884623B39F37FA37BF631436EF15A864FDE4606C528FD` |
+| qemu-power | 0/0/0 | 125 | 1046016 | `C0DBC87B054FD757F30FF3DCE92833B1109BCC3566C57F63C398CEF8D9FCC0F7` |
+
+125 уникальных имён [ok] в каждом профиле, те же 125 имён, что в принятой OS-61, SHA/размеры обоих production совпали. Все шесть exit0, SHA снят до следующей сборки; логи `../runtime-checks/os-62-rust-a1/{default,qemu-power}-{check,test,bootimage}.log`, results.json.
+
+Перед копией сверены абсолютные разрешённые source и demo пути, отсутствующая destination, actual power SHA256/size, `git check-ignore -v -- demo/runtime.bin` → `.gitignore:9:/demo/` и `git ls-files -- demo/runtime.bin` пуст. Выполнена ровно одна исключающая перезапись операция File.Copy(source,destination,false). Файл:
+
+- `C:\Users\Sadul\Desktop\my osss\SadulOS\demo\runtime.bin`
+- **1046016 байт**, SHA256 `C0DBC87B054FD757F30FF3DCE92833B1109BCC3566C57F63C398CEF8D9FCC0F7`.
+- Профиль qemu-power, source SHA `6df4548575b73d76beadcd46bfa292bd330fb3be`; совпал с только что собранным power из нового target. Default не скопирован. Путь свободен, fallback не понадобился.
+
+Локальный игнорируемый образ не индексируется, раньше существовавшие файлы не перезаписывались. `../runtime-checks/os-62-rust-a1/release-copy-proof.txt` содержит pre/post SHA прежних шести, source/dest, hash/bytes, проверку ignore. README добавлен новый актуальный раздел OS-62 с реальной командой запуска без сборки, коротким показом и ограничениями/кооперативным выполнением, все исторические разделы OS-52 и старше сохранены.
+
+### Запуск из новых PowerShell без сборки
+
+В каждом из шести запусков новая отдельная PowerShell `pwsh -NoLogo -NoProfile` с собственным PID. Выполнены Set-Location -LiteralPath 'C:\Users\Sadul\Desktop\my osss\SadulOS', . .\env.ps1, Get-FileHash -LiteralPath '.\demo\runtime.bin' -Algorithm SHA256 по README. Никакого Cargo/сборки; QEMU открывала именно `demo/runtime.bin`, а не target. Базовые аргументы команды README сохранены точно:
+
+~~~powershell
+qemu-system-x86_64 -machine pc -accel tcg -m 128M -drive "format=raw,file=demo/runtime.bin" -snapshot -nic none
+~~~
+
+Для наблюдения внешним скриптом `observe62.py` добавлены только `-display none -serial none -monitor none -qmp stdio`; для 256 МиБ изменён -m. В логах каждого процесса команда QEMU_ARGS, NEW POWERSHELL PID, размер/SHA actual released file. Наблюдение с QMP и ELF новой соответствующей power-сборки (REGISTRY 0x2777e8/4808 B, READY_SLOTS 0x278ab0/800 B, CLOCK 0x2777b8/48 B), реальные имена/ID/token/state/polls по stable copied registry и atomic ready bits; разметка конкретной компиляции, не стабильный ABI Rust; диагностика в ядро не добавлялась.
+
+### Короткий показ на 128/256
+
+Реальные PS/2 menu4 Terminal/Calculator/System Info/Task Manager, порядок/Up/Down/wrap, help ровно 27, help ps, p+Tab→ps и ps extra Usage: ps. Две настоящие задачи ID0 desktop и ID1 clock, tokens0x80/0x101, первоначальные polls2/1, Waiting. Menu idle 5.063 s без клавиш: обе ВМ растут actual polls и seq, сравнение всех 2000 u16 VGA, за пределами clock patch изменений нет.
+
+| ОЗУ | Menu clock / seq | Actual polls desktop/clock | VGA diff | ps №1 / №2 (desktop Running, clock Waiting) | Terminal idle |
+|---|---|---|---|---|---|
+| 128 МиБ | 00:03:55→00:04:00 /1→6 | 2→7 /1→6 | [60,62,63] | 56/7 →67/12 | 5.062 s, clock polls7→12 |
+| 256 МиБ | 00:04:06→00:04:10 /1→5 | 2→6 /1→5 | [62,63] | 56/7 →66/12 | 5.062 s, clock polls7→12 |
+
+У каждого ps ровно header+2 actual строки 74 cols, printed polls попадают в реальные registry bounds: 128 before→after desktop51→57/62→68; 256 51→56/61→67, clock7→7/12→12 обе. Между ps без клавиш все 2000 слов Terminal совпали. `touch hello.txt`, `write hello.txt Hello SadulOS!`, `type hello.txt` и dir 1 файл/14 B; Esc/Up/Enter Task Manager из выбранного Terminal. В окне те же имена/ID, при входе/idle/R:
+
+| ОЗУ | Manager entry → idle → R (desktop/clock polls) | Idle full VGA diff | R diff |
+|---|---|---|---|
+| 128 МиБ | 237/16 →240/18 →241/18 | [63,715,716,796] | [716] |
+| 256 МиБ | 236/16 →239/18 →240/18 | [63,716,796] | [715,716] |
+
+Idle 2.15 s, CLOCK seq16→18, R при том же seq, только header/table cells; actual registry bounds для каждого в логах. После Esc menu clock patch только index63, selected Task Manager retained, Down→Terminal, type/dir точно те же Hello SadulOS!/1 файл14 B. Calculator 6*7→42, expression сохранено при clock-only patch; System Info boot120/248 MiB, Ticks402→402→418 (128),403→403→418 (256), последнее изменение по R. Terminal color0a/caret/draft echo ac Left: все VGA words unchanged 2.15s, b→abc, mem126230528 B=120 MiB и260448256 B=248 MiB (2 regions). Final same IDs/token, Waiting, polls372/26 (128),371/26 (256). Обе demo-сессии и QEMU exit0; cleanup QMP quit после успешного наблюдения, не проверка питания. Логи `demo-128-a1.log`, `demo-256-a1.log` и 8 raw VGA кадров ×4000 B в `../runtime-checks/os-62-rust-a1/`.
+
+### Reboot и shutdown в разных гостях
+
+Отдельные четыре QEMU с тем же named release/power и `-snapshot -nic none`, в каждой новая PowerShell. 128/256 reboot: в Terminal touch/write reset.txt=before-reset, type/dir1/12 B, четыре команды в history. `reboot extra` → Usage: reboot без действия. Только действительная PS/2 гостевая команда `reboot` вызвала QMP RESET guest=true, reason=guest-reset (2 наблюдённых события в каждом запуске), снова Menu4 с начальным выбором Terminal и двумя заново зарегистрированными Future; после Enter history пуст, dir Files: 0  Bytes: 0, type reset.txt → Not found. Никаких system_reset/QMP инициирующих команд; после завершённой проверки QMP quit для cleanup, QEMU exit0. Логи `reboot-128-a1.log`, `reboot-256-a1.log`.
+
+128/256 shutdown, другие отдельные новые гостевые процессы: `shutdown extra` → Usage: shutdown, затем PS/2 гостевая `shutdown` вызвала QMP SHUTDOWN guest=true, reason=guest-shutdown, естественный process exit0, без QMP quit/system_powerdown как подмены успешного завершения. Логи `shutdown-128-a1.log`, `shutdown-256-a1.log`. Все 6 внешних scripts exit0 с первой попытки, действия питания исключительно virtual guest PC/TCG, физический ПК не затрагивался.
+
+После всех запусков повторно SHA256 release `C0DBC87B054FD757F30FF3DCE92833B1109BCC3566C57F63C398CEF8D9FCC0F7` (1046016 B) и все шесть прежних demo совпали; git check-ignore и git ls-files demo пуст, только разрешённые документы изменены, git diff --check exit 0. Single-core/cooperative Future, 100 live slots, idle HLT, 19 ticks, 16 raw scancode/poll, Task Manager до10 строк с total, POLLS не CPU%, нет stop/kill. RAMFS volatile16×512 B, 72 chars, без записи на host/image, без сети/редактора/файлового менеджера; guest RTC и физическая точность/энергопотребление отдельно не измерены.
+
+### Независимая приёмка OS-62
+
+**Lead ОДОБРЕНО; Review PASS (125+125, demo26/26+26/26, reboot6/6+6/6, shutdown2/2+2/2)**. Независимый свежий target `OS-62-Review-a1`, оба полных блока README: те же 125 уникальных имён [ok], все 6 exit0, по шесть safe test QEMU на профиль. SHA256/размеры default и qemu-power точно совпали с таблицей выше; release runtime.bin actual hash/bytes совпали до/после. Шесть прежних demo SHA неизменны, release ignored/untracked. Проверка actual release из отдельной новой pwsh PID11936 version7.7.0 -NoProfile, Set-Location/env/Get-FileHash, никакого Cargo, точные base flags README с QMP observer extras. Шесть отдельных ВМ, все observer/process exit0 с первой попытки, 24 raw VGA frames ×4000 B.
+
+В обеих demo ВМ меню4 и clock-only diff idx63, help27/Tab/Usage. ps ID0 desktop20→31, ID1 clock2→7 после5.047 s без клавиш, все 2000 u16 Terminal равны, printed polls попали в actual registry bounds. hello.txt=Hello SadulOS!, dir1 файл/14 B через Esc/приложения. Task Manager 128 entry203/13→207/16 (seq13→16; diff[60,62,63,716,796]); 256 entry205/14→208/17 (seq14→17; diff[63,716,796]) после3.125 s без клавиш, R209/17 bounded; Esc clock-only diff[63], selection retained. Terminal hidden clock/draft/caret/color/abc, Calc42, System Info R Ticks440→457 (128)/422→438 (256), memory120/248 MiB. Стабильные две actual TaskId/token128/257.
+
+Две отдельные reboot ВМ: invalid arg без эффекта, actual PS/2 reboot вызывает RESET guest:true reason:guest-reset (2 события на запуск), новый Menu с polls182/7→2/1, history[] и dir0. Две другие shutdown ВМ: actual PS/2 shutdown вызывает SHUTDOWN guest:true reason:guest-shutdown, естественный process exit0, не QMP quit. QMP quit только cleanup уже проверенных demo/reboot, без host power. Независимые доказательства `../runtime-checks/OS-62-Review-a1/{build.log,new-powershell-run.ps1,new-powershell-proof.txt,observe62-review.py,guest-{128,256}-{demo,reboot,shutdown}-a1.txt,vga-*}`. Lead также независимо сверил actual image и source SHA, exclusive copy proof, все восемь raw VGA frames Rust, шесть отдельных PowerShell logs, README current/historical sections, tests and scope. No production changes; old images intact; Coordinator разрешил завершение карточки.
