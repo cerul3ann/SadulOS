@@ -10,64 +10,149 @@ use conquer_once::spin::OnceCell;
 use core::{
     future::poll_fn,
     pin::Pin,
+    sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering},
     task::{Context, Poll},
 };
-use crossbeam_queue::ArrayQueue;
 use futures_util::{
     stream::Stream,
     task::AtomicWaker,
 };
 use pc_keyboard::{DecodedKey, HandleControl, Keyboard, ScancodeSet1, layouts};
+use x86_64::instructions::interrupts;
 
-static SCANCODE_QUEUE: OnceCell<ArrayQueue<u8>> = OnceCell::uninit();
-static WAKER: AtomicWaker = AtomicWaker::new();
+// Exactly 100 pending bytes, with one empty ring slot distinguishing full
+// from empty. IRQ1 is the sole producer; desktop is the sole consumer.
+const SCANCODE_CAPACITY: usize = 100;
+const SCANCODE_SLOTS: usize = SCANCODE_CAPACITY + 1;
 
-/// Called by the keyboard interrupt handler
-///
-/// Must not block or allocate.
-pub(crate) fn add_scancode(scancode: u8) {
-    if let Ok(queue) = SCANCODE_QUEUE.try_get() {
-        // No VGA output from IRQ1, including before initialization or on overflow.
-        if queue.push(scancode).is_ok() {
-            WAKER.wake();
+struct ScancodeQueue {
+    bytes: [AtomicU8; SCANCODE_SLOTS],
+    head: AtomicUsize,
+    tail: AtomicUsize,
+    // Nonzero means the current episode has lost at least one incoming byte.
+    // While quarantined, reject all new bytes until the consumer resyncs.
+    rejected: AtomicU64,
+    reset_generation: AtomicU64,
+    waker: AtomicWaker,
+}
+
+impl ScancodeQueue {
+    const fn new() -> Self {
+        Self {
+            bytes: [const { AtomicU8::new(0) }; SCANCODE_SLOTS],
+            head: AtomicUsize::new(0),
+            tail: AtomicUsize::new(0),
+            rejected: AtomicU64::new(0),
+            reset_generation: AtomicU64::new(0),
+            waker: AtomicWaker::new(),
+        }
+    }
+
+    fn next(index: usize) -> usize {
+        if index + 1 == SCANCODE_SLOTS { 0 } else { index + 1 }
+    }
+
+    // Sole IRQ producer: no allocation, lock, CAS/retry loop, or need for
+    // the interrupted consumer to finish. On full, conservatively reject;
+    // never overwrite an occupied slot, including an unreleased head.
+    fn push_irq(&self, byte: u8) -> bool {
+        let rejected = self.rejected.load(Ordering::Relaxed);
+        let tail = self.tail.load(Ordering::Relaxed);
+        let next = Self::next(tail);
+        let accepted = if rejected != 0 || next == self.head.load(Ordering::Acquire) {
+            // Only the producer increments, and the sole consumer changes
+            // this count with IRQs disabled. Saturate without a retry loop.
+            self.rejected.store(rejected.saturating_add(1), Ordering::Relaxed);
+            false
+        } else {
+            self.bytes[tail].store(byte, Ordering::Relaxed);
+            self.tail.store(next, Ordering::Release);
+            true
+        };
+        // Loss is a desktop event too, even if not a byte. A registered
+        // Waker is consumed and the executor coalesces repeated wakes.
+        self.waker.wake();
+        accepted
+    }
+
+    fn generation(&self) -> u64 {
+        self.reset_generation.load(Ordering::Relaxed)
+    }
+
+    fn poll_with(&self, cx: &mut Context<'_>, before_recheck: impl FnOnce()) -> Poll<Option<u8>> {
+        // Both actual consumer paths use the same short critical section.
+        if let Some(byte) = dequeue_scancode(self) {
+            return Poll::Ready(Some(byte));
+        }
+        self.waker.register(cx.waker());
+        before_recheck();
+        match dequeue_scancode(self) {
+            Some(byte) => {
+                let _ = self.waker.take();
+                Poll::Ready(Some(byte))
+            }
+            None => Poll::Pending,
         }
     }
 }
 
+static SCANCODE_QUEUE: OnceCell<ScancodeQueue> = OnceCell::uninit();
+
+/// Called by the keyboard interrupt handler. Before initialization ignore
+/// input as before. No VGA output, blocking, or allocation in IRQ1.
+pub(crate) fn add_scancode(scancode: u8) {
+    if let Ok(queue) = SCANCODE_QUEUE.try_get() {
+        queue.push_irq(scancode);
+    }
+}
+
 pub struct ScancodeStream {
-    _private: (),
+    queue: &'static ScancodeQueue,
 }
 
 impl ScancodeStream {
     pub fn new() -> Self {
         SCANCODE_QUEUE
-            .try_init_once(|| ArrayQueue::new(100))
+            .try_init_once(ScancodeQueue::new)
             .expect("ScancodeStream::new should only be called once");
-        ScancodeStream { _private: () }
+        Self { queue: SCANCODE_QUEUE.try_get().expect("scancode queue not initialized") }
     }
+}
+
+fn dequeue_scancode(queue: &ScancodeQueue) -> Option<u8> {
+    // IRQ1 cannot race the quarantine reset, and both the ordinary pop
+    // and O(1) flush restore the caller's prior IF. No Waker, decoder,
+    // drawing, allocation or await occurs in this critical section.
+    interrupts::without_interrupts(|| {
+        #[cfg(test)]
+        assert!(!interrupts::are_enabled(),
+            "IRQ1 consumer pop must run with interrupts disabled");
+        let tail = queue.tail.load(Ordering::Acquire);
+        if queue.rejected.load(Ordering::Relaxed) != 0 {
+            // The stream may have lost a make/release or extended prefix.
+            // Invalidate all not-yet-consumed bytes without replaying them.
+            // Producer is excluded until head, loss latch and generation
+            // agree; a new byte can only be published after this reset.
+            queue.head.store(tail, Ordering::Release);
+            queue.rejected.store(0, Ordering::Relaxed);
+            queue.reset_generation.fetch_add(1, Ordering::Relaxed);
+            return None;
+        }
+        let head = queue.head.load(Ordering::Relaxed);
+        if head == tail {
+            return None;
+        }
+        let byte = queue.bytes[head].load(Ordering::Relaxed);
+        queue.head.store(ScancodeQueue::next(head), Ordering::Release);
+        Some(byte)
+    })
 }
 
 impl Stream for ScancodeStream {
     type Item = u8;
 
-    fn poll_next(self: Pin<&mut Self>, cx: &mut Context) -> Poll<Option<u8>> {
-        let queue = SCANCODE_QUEUE
-            .try_get()
-            .expect("scancode queue not initialized");
-
-        // fast path
-        if let Some(scancode) = queue.pop() {
-            return Poll::Ready(Some(scancode));
-        }
-
-        WAKER.register(&cx.waker());
-        match queue.pop() {
-            Some(scancode) => {
-                WAKER.take();
-                Poll::Ready(Some(scancode))
-            }
-            None => Poll::Pending,
-        }
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<u8>> {
+        self.queue.poll_with(cx, || {})
     }
 }
 
@@ -144,6 +229,26 @@ fn route(key: DecodedKey, desktop: &mut Desktop, shell: &mut Shell) {
 mod tests {
     use super::*;
     use pc_keyboard::KeyCode;
+
+    #[test_case]
+    fn irq1_queue_dequeue_masks_if_and_restores_prior_state() {
+        use x86_64::instructions::interrupts;
+        let queue = ScancodeQueue::new();
+        assert!(interrupts::are_enabled());
+        assert!(interrupts::without_interrupts(|| queue.push_irq(0x1e)));
+        assert_eq!(dequeue_scancode(&queue), Some(0x1e));
+        assert!(interrupts::are_enabled());
+        assert_eq!(dequeue_scancode(&queue), None);
+        assert!(interrupts::are_enabled());
+        interrupts::without_interrupts(|| {
+            assert!(queue.push_irq(0x9e));
+            assert_eq!(dequeue_scancode(&queue), Some(0x9e));
+            assert!(!interrupts::are_enabled());
+            assert_eq!(dequeue_scancode(&queue), None);
+            assert!(!interrupts::are_enabled());
+        });
+        assert!(interrupts::are_enabled());
+    }
 
     #[test_case]
     fn set1_decodes_arrows_escape_enter_backspace_and_shift_r() {
@@ -258,15 +363,42 @@ fn poll_desktop_events<S: Stream<Item = u8> + Unpin>(
     poll_scancode_batch(input, cx, |scancode| consume(desktop, scancode))
 }
 
+struct DesktopDecoder {
+    keyboard: Keyboard<layouts::Us104Key, ScancodeSet1>,
+    generation: u64,
+}
+
+impl DesktopDecoder {
+    fn new(generation: u64) -> Self {
+        Self {
+            keyboard: Keyboard::new(ScancodeSet1::new(), layouts::Us104Key, HandleControl::Ignore),
+            generation,
+        }
+    }
+
+    fn resync(&mut self, generation: u64) {
+        if self.generation != generation {
+            // Recreate both scancode and event decoders (partial E0/E1 and
+            // held modifiers). Do not synthesize, replay, or undo keys.
+            *self = Self::new(generation);
+        }
+    }
+
+    fn decode(&mut self, generation: u64, byte: u8) -> Option<DecodedKey> {
+        // The first newly accepted byte after a flush must see the reset,
+        // even if it arrived before the register/recheck finished.
+        self.resync(generation);
+        self.keyboard.add_byte(byte).ok().flatten()
+            .and_then(|event| self.keyboard.process_keyevent(event))
+    }
+}
+
 /// One input task owns the decoder and both persistent states outside IRQ context.
 pub async fn run_desktop(memory_stats: MemoryStats) {
     let mut scancodes = ScancodeStream::new();
     vga_buffer::hide_hardware_cursor();
-    let mut keyboard = Keyboard::new(
-        ScancodeSet1::new(),
-        layouts::Us104Key,
-        HandleControl::Ignore,
-    );
+    let queue = scancodes.queue;
+    let mut decoder = DesktopDecoder::new(queue.generation());
 
     let mut shell = Shell::new(memory_stats);
     let mut desktop = Desktop::new(memory_stats);
@@ -275,14 +407,16 @@ pub async fn run_desktop(memory_stats: MemoryStats) {
     desktop.render_menu();
 
     poll_fn(|cx| {
-        poll_desktop_events(&mut desktop, &mut latest_clock, &mut scancodes, cx,
+        let result = poll_desktop_events(&mut desktop, &mut latest_clock, &mut scancodes, cx,
             clock::poll_changed, |desktop, scancode| {
-                if let Ok(Some(key_event)) = keyboard.add_byte(scancode) {
-                    if let Some(key) = keyboard.process_keyevent(key_event) {
-                        route(key, desktop, &mut shell);
-                    }
+                if let Some(key) = decoder.decode(queue.generation(), scancode) {
+                    route(key, desktop, &mut shell);
                 }
-            })
+            });
+        // A quarantined stream may have flushed and returned Pending with
+        // no byte available. Reset the live decoder in that case as well.
+        decoder.resync(queue.generation());
+        result
     }).await;
 }
 
@@ -298,6 +432,213 @@ mod budget_tests {
     impl Wake for Count {
         fn wake(self: Arc<Self>) { self.0.fetch_add(1, Ordering::Relaxed); }
         fn wake_by_ref(self: &Arc<Self>) { self.0.fetch_add(1, Ordering::Relaxed); }
+    }
+
+    fn irq_push(queue: &ScancodeQueue, byte: u8) -> bool {
+        // Inject through the same actual sole-producer function in a local
+        // queue, with IF clear just like IRQ1. No second global stream init.
+        interrupts::without_interrupts(|| queue.push_irq(byte))
+    }
+
+    #[test_case]
+    fn irq1_ring_wrap_and_full_quarantine_are_bounded_and_do_not_replay() {
+        let queue = ScancodeQueue::new();
+        assert_eq!(queue.generation(), 0);
+        for byte in 0..100 { assert!(irq_push(&queue, byte)); }
+        for byte in 0..37 { assert_eq!(dequeue_scancode(&queue), Some(byte)); }
+        for byte in 100..137 { assert!(irq_push(&queue, byte)); }
+        for byte in 37..137 { assert_eq!(dequeue_scancode(&queue), Some(byte)); }
+        assert_eq!(dequeue_scancode(&queue), None);
+        assert_eq!(queue.generation(), 0);
+
+        for byte in 0..100 { assert!(irq_push(&queue, byte)); }
+        let head = queue.head.load(Ordering::Relaxed);
+        let tail = queue.tail.load(Ordering::Relaxed);
+        assert_eq!(ScancodeQueue::next(tail), head);
+        // Read a still-occupied head without publishing its release. A
+        // producer observing this state must return, not wait or overwrite.
+        assert_eq!(queue.bytes[head].load(Ordering::Relaxed), 0);
+        let count = Arc::new(Count(AtomicUsize::new(0)));
+        let waker = Waker::from(count.clone());
+        queue.waker.register(&waker);
+        assert!(!irq_push(&queue, 0xfd));  // full: loss starts the episode
+        assert_eq!(count.0.load(Ordering::Relaxed), 1);
+        assert_eq!(queue.rejected.load(Ordering::Relaxed), 1);
+        assert_eq!(queue.head.load(Ordering::Relaxed), head);
+        assert_eq!(queue.tail.load(Ordering::Relaxed), tail);
+        assert_eq!(queue.bytes[head].load(Ordering::Relaxed), 0);
+        queue.waker.register(&waker);
+        assert!(!irq_push(&queue, 0xfe));  // quarantine: still reject
+        assert_eq!(count.0.load(Ordering::Relaxed), 2);
+        assert!(!irq_push(&queue, 0xff));
+        assert_eq!(count.0.load(Ordering::Relaxed), 2); // coalesced wake
+        assert_eq!(queue.rejected.load(Ordering::Relaxed), 3);
+        assert_eq!(queue.generation(), 0);
+        assert!(interrupts::are_enabled());
+        assert_eq!(dequeue_scancode(&queue), None); // O(1) invalidates all 100
+        assert!(interrupts::are_enabled());
+        assert_eq!(queue.head.load(Ordering::Relaxed), tail);
+        assert_eq!(queue.rejected.load(Ordering::Relaxed), 0);
+        assert_eq!(queue.generation(), 1);
+        assert_eq!(dequeue_scancode(&queue), None);
+        assert_eq!(queue.generation(), 1);
+
+        // Full useful capacity is available again, including wrap, and
+        // every accepted byte since the reset is delivered exactly once.
+        for byte in 100..200 { assert!(irq_push(&queue, byte)); }
+        for byte in 100..200 { assert_eq!(dequeue_scancode(&queue), Some(byte)); }
+        assert_eq!(dequeue_scancode(&queue), None);
+        assert_eq!(queue.generation(), 1);
+        for byte in 0..100 { assert!(irq_push(&queue, byte)); }
+        assert!(!irq_push(&queue, 0xaa));
+        interrupts::without_interrupts(|| {
+            // Explicit boundary fixture for the counter only; the ring has
+            // genuinely overflowed above. The real producer must saturate.
+            queue.rejected.store(u64::MAX, Ordering::Relaxed);
+            assert!(!queue.push_irq(0xab));
+            assert_eq!(queue.rejected.load(Ordering::Relaxed), u64::MAX);
+            assert_eq!(dequeue_scancode(&queue), None);
+            assert!(!interrupts::are_enabled());
+        });
+        assert!(interrupts::are_enabled());
+        assert_eq!(queue.rejected.load(Ordering::Relaxed), 0);
+        assert_eq!(queue.generation(), 2);
+        assert!(irq_push(&queue, 0x30));
+        assert_eq!(dequeue_scancode(&queue), Some(0x30));
+        assert_eq!(dequeue_scancode(&queue), None);
+    }
+
+    #[test_case]
+    fn irq1_fast_register_recheck_and_loss_notifications_restore_if() {
+        let queue = ScancodeQueue::new();
+        let count = Arc::new(Count(AtomicUsize::new(0)));
+        let waker = Waker::from(count.clone());
+        let mut cx = Context::from_waker(&waker);
+
+        assert_eq!(queue.poll_with(&mut cx, || {}), Poll::Pending);
+        assert!(interrupts::are_enabled());
+        assert!(irq_push(&queue, 0x1e));
+        assert_eq!(count.0.load(Ordering::Relaxed), 1);
+        assert_eq!(queue.poll_with(&mut cx, || panic!("not the fast path")),
+            Poll::Ready(Some(0x1e)));
+        assert!(interrupts::are_enabled());
+
+        // An arrival after registration, before the second real pop.
+        assert_eq!(queue.poll_with(&mut cx, || {
+            assert!(interrupts::are_enabled()); // not inside the pop mask
+            assert!(irq_push(&queue, 0x9e));
+        }), Poll::Ready(Some(0x9e)));
+        assert!(interrupts::are_enabled());
+        assert_eq!(count.0.load(Ordering::Relaxed), 2);
+
+        // A full episode formed between registration and recheck must
+        // invalidate the backlog, notify once, and not return a stale byte.
+        assert_eq!(queue.poll_with(&mut cx, || {
+            for byte in 0..100 { assert!(irq_push(&queue, byte)); }
+            assert!(!irq_push(&queue, 0xaa));
+        }), Poll::Pending);
+        assert!(interrupts::are_enabled());
+        assert_eq!(count.0.load(Ordering::Relaxed), 3);
+        assert_eq!(queue.generation(), 1);
+        assert_eq!(queue.rejected.load(Ordering::Relaxed), 0);
+        assert_eq!(dequeue_scancode(&queue), None);
+
+        interrupts::without_interrupts(|| {
+            assert_eq!(queue.poll_with(&mut cx, || {
+                assert!(!interrupts::are_enabled());
+                assert!(queue.push_irq(0x30));
+            }), Poll::Ready(Some(0x30)));
+            assert!(!interrupts::are_enabled());
+        });
+        assert!(interrupts::are_enabled());
+        assert_eq!(count.0.load(Ordering::Relaxed), 4);
+        assert_eq!(queue.generation(), 1);
+    }
+
+    #[test_case]
+    fn irq1_loss_resets_live_shift_and_extended_prefix_before_new_input() {
+        let queue = ScancodeQueue::new();
+        let count = Arc::new(Count(AtomicUsize::new(0)));
+        let waker = Waker::from(count);
+        let mut cx = Context::from_waker(&waker);
+        let mut decoder = DesktopDecoder::new(queue.generation());
+        // Genuine Set1 make: without a later release, Shift is held.
+        let _ = decoder.decode(queue.generation(), 0x2a);
+        assert_eq!(decoder.decode(queue.generation(), 0x1e), Some(DecodedKey::Unicode('A')));
+        let _ = decoder.decode(queue.generation(), 0x9e);
+        for _ in 0..100 { assert!(irq_push(&queue, 0x1e)); }
+        assert!(!irq_push(&queue, 0xaa)); // lost Shift release
+        assert_eq!(queue.rejected.load(Ordering::Relaxed), 1);
+
+        // A fresh make arrives after the real flush, during register/recheck,
+        // before any empty-poll decoder resync. decode() itself must reset.
+        let byte = match queue.poll_with(&mut cx, || {
+            assert_eq!(queue.generation(), 1);
+            assert!(irq_push(&queue, 0x1e));
+        }) {
+            Poll::Ready(Some(byte)) => byte,
+            _ => panic!("new byte must survive recovery"),
+        };
+        assert_eq!(decoder.generation, 0);
+        assert_eq!(decoder.decode(queue.generation(), byte), Some(DecodedKey::Unicode('a')));
+        assert_eq!(decoder.generation, 1);
+        for byte in [0x9e, 0x30, 0xb0] { assert!(irq_push(&queue, byte)); }
+        let mut seen = Vec::new();
+        let mut input = stream::poll_fn(|cx| queue.poll_with(cx, || {}));
+        assert_eq!(poll_scancode_batch(&mut input, &mut cx, |byte| {
+            if let Some(DecodedKey::Unicode(ch)) = decoder.decode(queue.generation(), byte) {
+                seen.push(ch);
+            }
+        }), Poll::Pending);
+        decoder.resync(queue.generation()); // same end-of-poll path as desktop
+        assert_eq!(seen, ['b']);
+
+        // Now lose the continuation of an E0 sequence. An empty poll also
+        // resets the live decoder before any later physical key is accepted.
+        assert_eq!(decoder.decode(queue.generation(), 0xe0), None);
+        for _ in 0..100 { assert!(irq_push(&queue, 0x30)); }
+        assert!(!irq_push(&queue, 0x48));
+        assert_eq!(poll_scancode_batch(&mut input, &mut cx, |_| panic!("no stale replay")),
+            Poll::Pending);
+        assert_eq!(decoder.generation, 1);
+        assert_eq!(queue.generation(), 2);
+        decoder.resync(queue.generation());
+        assert_eq!(decoder.generation, 2);
+        for byte in [0x1e, 0x9e, 0x30, 0xb0] { assert!(irq_push(&queue, byte)); }
+        seen.clear();
+        assert_eq!(poll_scancode_batch(&mut input, &mut cx, |byte| {
+            if let Some(DecodedKey::Unicode(ch)) = decoder.decode(queue.generation(), byte) {
+                seen.push(ch);
+            }
+        }), Poll::Pending);
+        decoder.resync(queue.generation());
+        assert_eq!(seen, ['a', 'b']);
+        assert_eq!(queue.generation(), 2);
+
+        // Set1 also has a distinct Extended2 state for E1 (Pause sequence).
+        // Lose its genuine 0x1d continuation, then ensure the first new
+        // normal make is decoded normally rather than as an E1 suffix.
+        assert_eq!(decoder.decode(queue.generation(), 0xe1), None);
+        for _ in 0..100 { assert!(irq_push(&queue, 0x30)); }
+        assert!(!irq_push(&queue, 0x1d));
+        let byte = match queue.poll_with(&mut cx, || {
+            assert_eq!(queue.generation(), 3);
+            assert!(irq_push(&queue, 0x1e));
+        }) {
+            Poll::Ready(Some(byte)) => byte,
+            _ => panic!("new byte must survive E1 recovery"),
+        };
+        assert_eq!(decoder.decode(queue.generation(), byte), Some(DecodedKey::Unicode('a')));
+        for byte in [0x9e, 0x30, 0xb0] { assert!(irq_push(&queue, byte)); }
+        seen.clear();
+        assert_eq!(poll_scancode_batch(&mut input, &mut cx, |byte| {
+            if let Some(DecodedKey::Unicode(ch)) = decoder.decode(queue.generation(), byte) {
+                seen.push(ch);
+            }
+        }), Poll::Pending);
+        decoder.resync(queue.generation());
+        assert_eq!(seen, ['b']);
+        assert_eq!(queue.generation(), 3);
     }
 
     #[test_case]
