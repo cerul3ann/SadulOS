@@ -13,6 +13,7 @@ pub mod calculator;
 pub(crate) mod cpu;
 
 pub mod desktop;
+pub mod editor;
 
 pub mod gdt;
 pub mod interrupts;
