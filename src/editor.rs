@@ -1,5 +1,8 @@
 //! Bounded printable ASCII editor core. No screen, session, or RAMFS ownership.
 
+mod layout;
+pub use layout::{Navigation, ROW_WIDTH, TEXT_ROWS};
+
 const CAPACITY: usize = 512;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -67,6 +70,31 @@ impl EditorBuffer {
         }
         self.cursor = position;
         Ok(())
+    }
+
+    /// Zero-based row/column for the current byte position, including EOF.
+    pub fn cursor_cell(&self) -> (usize, usize) {
+        layout::cell(self.cursor)
+    }
+
+    /// The number of visual rows, including the row containing EOF.
+    pub fn row_count(&self) -> usize {
+        layout::row_count(self.len)
+    }
+
+    /// Exact occupied bytes on a row. The EOF-only row is an empty slice;
+    /// no padding or newline is introduced into the file.
+    pub fn row_bytes(&self, row: usize) -> Option<&[u8]> {
+        layout::row_bytes(self.bytes(), row)
+    }
+
+    /// Move only the cursor; return false for a boundary no-op. A vertical
+    /// step from a clamped position uses its actual column next time.
+    pub fn move_cursor(&mut self, direction: Navigation) -> bool {
+        let next = layout::moved(self.cursor, self.len, direction);
+        let changed = next != self.cursor;
+        self.cursor = next;
+        changed
     }
 
     /// Dirty is content equality, not a sticky edit flag or cursor change.
@@ -276,5 +304,187 @@ mod tests {
         assert_eq!(empty.original(), b"");
         assert_eq!(empty.cursor(), 0);
         assert!(!empty.is_dirty());
+    }
+}
+
+
+#[cfg(test)]
+mod navigation_tests {
+    use super::{EditorBuffer, Navigation, ROW_WIDTH, TEXT_ROWS};
+
+    #[test_case]
+    fn editor_layout_maps_every_cursor_and_reads_exact_rows_including_eof() {
+        let mut original = [0; 512];
+        for (i, byte) in original.iter_mut().enumerate() {
+            *byte = b' ' + (i % 95) as u8;
+        }
+        let mut buffer = EditorBuffer::load(&original).unwrap();
+        assert_eq!((ROW_WIDTH, TEXT_ROWS), (64, 9));
+        for (position, cell) in [(0, (0, 0)), (63, (0, 63)), (64, (1, 0)),
+            (127, (1, 63)), (511, (7, 63)), (512, (8, 0))] {
+            buffer.set_cursor(position).unwrap();
+            assert_eq!(buffer.cursor_cell(), cell);
+        }
+        for position in 0..=512 {
+            buffer.set_cursor(position).unwrap();
+            let (row, col) = buffer.cursor_cell();
+            assert!(row < TEXT_ROWS && col < ROW_WIDTH);
+            assert_eq!(row * ROW_WIDTH + col, position);
+        }
+        for len in [0, 1, 63, 64, 65, 127, 130, 511, 512] {
+            let buffer = EditorBuffer::load(&original[..len]).unwrap();
+            assert_eq!(buffer.row_count(), len / 64 + 1);
+            let mut reconstructed = alloc::vec::Vec::new();
+            for row in 0..buffer.row_count() {
+                let start = row * 64;
+                let end = (start + 64).min(len);
+                let bytes = buffer.row_bytes(row).unwrap();
+                assert_eq!(bytes, &original[start..end]);
+                reconstructed.extend_from_slice(bytes);
+            }
+            assert_eq!(reconstructed, original[..len]);
+            assert_eq!(buffer.row_bytes(buffer.row_count()), None);
+            assert_eq!(buffer.row_bytes(usize::MAX), None);
+            assert_eq!(buffer.original(), &original[..len]);
+            assert!(!buffer.is_dirty());
+        }
+        assert_eq!(buffer.row_count(), 9);
+        assert_eq!(buffer.row_bytes(8), Some(&b""[..]));
+        assert_eq!(buffer.bytes(), &original);
+    }
+
+    #[test_case]
+    fn editor_horizontal_home_end_respect_row_boundaries_and_eof() {
+        use Navigation::*;
+        let mut buffer = EditorBuffer::load(&[b'x'; 512]).unwrap();
+        assert!(!buffer.move_cursor(Left));
+        assert!(!buffer.move_cursor(Home));
+        assert!(buffer.move_cursor(End));
+        assert_eq!(buffer.cursor(), 63);
+        assert!(!buffer.move_cursor(End));
+        assert!(buffer.move_cursor(Right));
+        assert_eq!(buffer.cursor_cell(), (1, 0));
+        assert!(buffer.move_cursor(Left));
+        assert_eq!(buffer.cursor_cell(), (0, 63));
+        assert!(buffer.move_cursor(Right));
+        assert!(buffer.move_cursor(End));
+        assert_eq!(buffer.cursor(), 127);
+        assert!(buffer.move_cursor(Home));
+        assert_eq!(buffer.cursor(), 64);
+        buffer.set_cursor(511).unwrap();
+        assert!(!buffer.move_cursor(End));
+        assert!(buffer.move_cursor(Right));
+        assert_eq!(buffer.cursor_cell(), (8, 0));
+        assert!(!buffer.move_cursor(Right));
+        assert!(!buffer.move_cursor(Home));
+        assert!(!buffer.move_cursor(End));
+        assert!(!buffer.move_cursor(Down));
+        assert!(buffer.move_cursor(Left));
+        assert_eq!(buffer.cursor(), 511);
+
+        for len in [0, 1, 63, 64, 65, 511] {
+            let mut buffer = EditorBuffer::load(&[b'x'; 512][..len]).unwrap();
+            buffer.set_cursor(len).unwrap();
+            let start = len / 64 * 64;
+            assert!(!buffer.move_cursor(Right));
+            assert!(!buffer.move_cursor(End)); // EOF belongs to this row
+            buffer.move_cursor(Home);
+            assert_eq!(buffer.cursor(), start);
+            assert!(!buffer.move_cursor(Home));
+            buffer.move_cursor(End);
+            assert_eq!(buffer.cursor(), len);
+            assert!(!buffer.is_dirty());
+        }
+    }
+
+    #[test_case]
+    fn editor_vertical_navigation_clamps_short_row_and_uses_actual_column() {
+        use Navigation::*;
+        let mut buffer = EditorBuffer::load(&[b'a'; 130]).unwrap();
+        buffer.set_cursor(63).unwrap();
+        assert!(!buffer.move_cursor(Up));
+        assert!(buffer.move_cursor(Down));
+        assert_eq!(buffer.cursor_cell(), (1, 63));
+        assert!(buffer.move_cursor(Down));
+        assert_eq!(buffer.cursor(), 130);
+        assert_eq!(buffer.cursor_cell(), (2, 2));
+        assert!(!buffer.move_cursor(Down));
+        assert!(buffer.move_cursor(Up));
+        assert_eq!(buffer.cursor(), 66); // clamped col2, not old col63
+        assert!(buffer.move_cursor(Up));
+        assert_eq!(buffer.cursor(), 2);
+        assert!(!buffer.move_cursor(Up));
+        buffer.set_cursor(130).unwrap();
+        assert!(buffer.move_cursor(Home));
+        assert_eq!(buffer.cursor(), 128);
+        assert!(buffer.move_cursor(End));
+        assert_eq!(buffer.cursor(), 130);
+
+        let mut exact = EditorBuffer::load(&[b'a'; 64]).unwrap();
+        exact.set_cursor(63).unwrap();
+        assert!(exact.move_cursor(Down));
+        assert_eq!(exact.cursor_cell(), (1, 0));
+        assert!(!exact.move_cursor(Down));
+        assert!(exact.move_cursor(Up));
+        assert_eq!(exact.cursor(), 0);
+
+        let mut full = EditorBuffer::load(&[b'a'; 512]).unwrap();
+        full.set_cursor(512).unwrap();
+        assert!(full.move_cursor(Up));
+        assert_eq!(full.cursor(), 448);
+        assert!(full.move_cursor(Down));
+        assert_eq!(full.cursor(), 512);
+        assert!(!full.move_cursor(Down));
+        let mut empty = EditorBuffer::load(b"").unwrap();
+        for action in [Left, Right, Up, Down, Home, End] {
+            assert!(!empty.move_cursor(action));
+            assert_eq!(empty.cursor(), 0);
+        }
+    }
+
+    #[test_case]
+    fn editor_navigation_preserves_original_draft_length_and_both_dirty_states() {
+        use Navigation::*;
+        let mut original = [b' '; 65];
+        original[0] = b'a';
+        original[63] = b'~';
+        original[64] = b'z';
+        let mut buffer = EditorBuffer::load(&original).unwrap();
+        assert_eq!(core::mem::size_of::<EditorBuffer>(), 1048);
+        let actions = [Right, Down, Up, End, Left, Home, Down, End, Right, Up];
+        for _ in 0..20 {
+            for action in actions {
+                buffer.move_cursor(action);
+                assert!(buffer.cursor() <= buffer.len());
+                assert_eq!(buffer.original(), &original);
+                assert_eq!(buffer.bytes(), &original);
+                assert_eq!(buffer.len(), 65);
+                assert!(!buffer.is_dirty());
+            }
+        }
+        buffer.set_cursor(63).unwrap();
+        buffer.insert(b'!').unwrap();
+        let mut edited = [0; 66];
+        edited.copy_from_slice(buffer.bytes());
+        for _ in 0..20 {
+            for action in actions {
+                buffer.move_cursor(action);
+                assert!(buffer.cursor() <= buffer.len());
+                assert_eq!(buffer.original(), &original);
+                assert_eq!(buffer.bytes(), &edited);
+                assert_eq!(buffer.len(), 66);
+                assert!(buffer.is_dirty());
+            }
+        }
+        let mut reconstructed = alloc::vec::Vec::new();
+        for row in 0..buffer.row_count() {
+            reconstructed.extend_from_slice(buffer.row_bytes(row).unwrap());
+        }
+        assert_eq!(reconstructed, edited);
+        assert!(reconstructed.iter().all(|byte| (b' '..=b'~').contains(byte)));
+        buffer.set_cursor(63).unwrap();
+        assert!(buffer.delete());
+        assert_eq!(buffer.bytes(), &original);
+        assert!(!buffer.is_dirty());
     }
 }

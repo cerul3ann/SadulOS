@@ -41,3 +41,39 @@ Manager entry375/20→378/22 (128),377/20→380/22 (256) after2.15s, same IDs/to
 **Lead ОДОБРЕНО; Review PASS (134+134, 24/24+24/24)**. Fresh независимый target OS-63-Review-a1, полные блоки обоих профилей: 129 прежних +5 уникальных [ok], все6 exit0, SHA/bytes точно совпали с таблицей выше. Проверены RED E0432/101 обе версии, фактическое исходное/черновик 1048 B, exact printable ASCII/0..512, отказ 513/invalid/cursor без мутации, safe shifts/space/Full/reuse/dirty inverse, отсутствие heap/unsafe/новых задач/экрана/сеанса. Lead отдельно подтвердил bounds, size, source scope, все имена и актуальные исторический OS62/исправленный FIX SHA.
 
 На собственной свежей power Review обе 128/256 ВМ 24/24 с первой попытки, оба QEMU/observer exit0, 20 raw VGA frames ×4000 B: menu4/order/cyclic no Editor, exact help27, edit Unknown command и dir unchanged. Real ps ID0/1 registry bounds, clock no keys, Terminal all VGA hidden clock/draft/caret/color0a, 12 exact numbered echo и latest8 history, insertion abc, RAMFS keep63 retained, Manager same actual IDs/rows/R/idle/Esc, Calc42, Info/R/mem120/248. Final desktop polls646/647, clock16 both, ID0/token128 ID1/token257 Waiting; read-only actual FIX ring drained before(0,0,0,0) → after(56,56,0,0) обе, no rejected/reset. Логи `../runtime-checks/OS-63-Review-a1/{build.log,audit-128-regression.txt,audit-256-regression.txt,observe63-review.py,vga-*}`. Lead независимо сверил raw VGA и протокол Rust, both diff checks0, all seven old SHA unchanged. Coordinator разрешил завершение карточки.
+
+
+## OS-64
+
+Основа — принятая OS-63 `52c7953989932d4de082c9bb514efeb4e985684e`, ветка `feature/os-64-editor-navigation`, 134 прежних [ok] в каждом профиле. Source только src/editor.rs и новый src/editor/layout.rs. Ни экран, ни Session/RAMFS/edit пока не доступны.
+
+### RED и визуальная раскладка
+
+До реализации добавлены четыре actual guest test_cases в существующий editor.rs. Fresh `target/os-64-rust-red-a1`, оба cargo test --lib --offline --locked с безопасным runner **101/101**, E0432 unresolved Navigation/ROW_WIDTH/TEXT_ROWS, E0599 отсутствующих cursor_cell/row_count/row_bytes/move_cursor (и производные ошибки enum variants); guest не запускалась. Логи `../runtime-checks/os-64-rust-red-a1/{default,qemu-power}-red-test.log`, results.json.
+
+Pure layout.rs, ROW_WIDTH=64, TEXT_ROWS=9. Нулевая строка/колонка = position/64, position%64; max_row=len/64 включает допустимый EOF. row_count=len/64+1; row_bytes(row) возвращает только фактический slice без padding/CR/LF, пустой slice для EOF-only, None при row>=row_count до умножения. При 512 байтах cursor512=(8,0), девятая строка не часть текста. Navigation enum Left/Right/Up/Down/Home/End, move_cursor(bool changed): горизонтально stop0/len, Home start=row*64, End min(start+63,len) (full row col63, exact-boundary EOF следующая row col0). Up к предыдущей строке same col, Down к следующей row same col либо min(...,len) для короткой последней; верхний/нижний край no-op, после clamp используется новая реальная колонка (no sticky desired column). Только поле cursor меняется; исходный/черновик, len, fixed size1048 B, dirty по содержимому как OS63; no heap/unsafe/new data storage.
+
+Четыре новых guest [ok]:
+- editor_layout_maps_every_cursor_and_reads_exact_rows_including_eof: позиции0/63/64/127/511/512 и все513 valid positions, exact row/col inverse; длины0/1/63/64/65/127/130/511/512, concat used rows exact original (printable ASCII incl spaces), EOF-only, out-of-range и usize::MAX.
+- editor_horizontal_home_end_respect_row_boundaries_and_eof: left/right crossing 63→64 и511→512, Home/End full row63/127, EOF/current row, edge noops и короткая строка.
+- editor_vertical_navigation_clamps_short_row_and_uses_actual_column: 63→127→130 (row2 col2) →66→2, clamp не sticky, Home128/End130, len64 cursor63 Down64/Up0, len512 EOF512 Up448/Down512, empty all no-op.
+- editor_navigation_preserves_original_draft_length_and_both_dirty_states: 200 последовательных движений clean и 200 dirty после вставки в середину, exact original/draft/len/no CR/LF/padding/dirty invariant, reconstructed buffer exact; inverse delete restores clean. Guest size_of=1048 B.
+
+Fresh `target/os-64-rust-a1` полный README block, 138 уникальных [ok] в каждом профиле=134 старых+4 новых, sets equal, no removed tests. Все6 exit0, SHA сняты сразу после каждой сборки:
+
+| Профиль | check/test/bootimage | [ok] | Размер, B | SHA256 |
+|---|---|---:|---:|---|
+| default | 0/0/0 | 138 | 1011712 | `3B1426220E7B9C5B85D1A7C5FBE9853EF6211CD82D3FA19FDD6737312B95153D` |
+| qemu-power | 0/0/0 | 138 | 1014784 | `986F67561BBD9B7DE6B1EFAE3680AB0B434DCFF3AC3171E9044CDC53A4D2E213` |
+
+Оба production размера/SHA в точности совпали с OS63 (core navigation не подключена к производственному UI). Логи `../runtime-checks/os-64-rust-a1/{default,qemu-power}-{check,test,bootimage}.log`, results.json.
+
+### Реальная регрессия до подключения Editor
+
+Own 128/256 новая power target/os-64-rust-a1 с SHA выше, QEMU pc/TCG -snapshot -nic none, headless read-only QMP/VGA/ELF, real PS/2, обе script/QEMU exit0 first attempt. Menu4 idle5.078s keys0 seq1→5, actual desktop/clock polls2/1→6/5, full 2000 u16 diff только63. Help27 unique/help ps, edit example.txt Unknown command и dir0 before/after; 3 повторных echo exact, p+Tab→ps actual registry. Ps196/11→206/16 обе (5.062s no keys, actual Waiting clock11→15 до второй команды и полное VGA равенство; printed counters within registry bounds), Usage: ps. RAMFS hello.txt=Hello SadulOS! dir1/14 across Esc, Manager actual same ID0/1 entry376/20→379/22 Idle2.15s diff[63,716,796], R380/22 diff[715,716], Esc header-only63. Calc42 expression/clock-only63, Info Ticks461→461→476 (128),460→460→477 (256) только R, boot120/248 MiB. Terminal color0a/caret/draft unchanged2.15s, insertion b→abc, mem120/248, final two live Waiting IDs0/1 tokens0x80/0x101 polls510/29 both. 8 raw VGA frames ×4000 B, observer and logs `../runtime-checks/os-64-rust-a1/{gui-128-a1.log,gui-256-a1.log,observe64.py}`. QMP quit cleanup after observation. Actual navigation tested in guest unit cases, no Editor exposure or UI claims. All seven existing demo SHA unchanged, runtime.bin historical, no new demo. Physical hardware/Editor UI not tested here; no extensions beyond card.
+
+### Независимая приёмка OS-64
+
+**Lead ОДОБРЕНО; Review PASS (138+138, 24/24+24/24)**. Fresh независимый target OS-64-Review-a1, полные блоки обеих конфигураций: 134 прежних +4 actual navigation tests [ok], all6 exit0, все production bytes/hash совпали с таблицей и OS63. RED101/101 absent API, layout и guarded row_bytes, all513 position roundtrip, width64/EOF9, horizontal/vertical clamp/Home/End, exact both dirty states and row concat/no padding, 1048 B, no heap/unsafe/memory change; Lead подтвердил отсутствие блокирующих дефектов.
+
+Своя свежая power 128/256 МиБ, real PS/2/VGA 24/24+24/24 first attempts, оба observer/QEMU exit0; 20 raw VGA frames ×4000 B. Menu4/help27, edit Unknown command и dir unchanged, 12 exact numbered echoes/latest8, clock/ps actual registry, hidden Terminal draft/color/caret insertion abc, Calculator42, Info/R/mem120/248, Task Manager live bounded rows/R/Esc and same two tasks, RAMFS retained. Final desktop polls648 и clock16 обе, ID0/token128, ID1/token257 Waiting; actual FIX ring drained head/tail/rejected/reset before(0,0,0,0) → after(56,56,0,0), no loss/reset. Logs `../runtime-checks/OS-64-Review-a1/{build.log,audit-128-regression.txt,audit-256-regression.txt,observe64-review.py,vga-*}`. Seven old SHA exact, prior OS63 CHECKS prefix unchanged, approved scope and diff checks0. Coordinator разрешил завершение карточки.
