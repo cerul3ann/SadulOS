@@ -1,7 +1,9 @@
-//! Bounded printable ASCII editor core. No screen, session, or RAMFS ownership.
+//! Bounded printable ASCII editor and owned RAMFS document session. No screen.
 
 mod layout;
 pub use layout::{Navigation, ROW_WIDTH, TEXT_ROWS};
+
+use crate::ramfs::{Error as FileError, Name, RamFs};
 
 const CAPACITY: usize = 512;
 
@@ -102,6 +104,12 @@ impl EditorBuffer {
         self.original() != self.bytes()
     }
 
+    // Called only after RAMFS has committed the complete draft.
+    fn mark_saved(&mut self) {
+        self.original = self.draft;
+        self.original_len = self.len;
+    }
+
     pub fn insert(&mut self, byte: u8) -> Result<(), BufferError> {
         if !(b' '..=b'~').contains(&byte) {
             return Err(BufferError::InvalidText);
@@ -135,6 +143,53 @@ impl EditorBuffer {
         self.len -= 1;
         self.draft[self.len] = 0;
         true
+    }
+}
+
+/// One document owns its name and both texts across input events. Opening
+/// an absent valid name is not a filesystem operation until save succeeds.
+pub(crate) struct EditorSession {
+    name: Name,
+    buffer: EditorBuffer,
+    is_new: bool,
+}
+
+impl EditorSession {
+    pub(crate) fn open(files: &RamFs, name: &str) -> Result<Self, FileError> {
+        let requested = Name::parse(name)?;
+        let (name, text, is_new) = match files.editor_source(&requested) {
+            Ok((stored, text)) => (stored, text, false),
+            Err(FileError::NotFound) => (requested, &b""[..], true),
+            Err(error) => return Err(error),
+        };
+        let buffer = EditorBuffer::load(text).map_err(|error| match error {
+            BufferError::Full => FileError::TooLarge,
+            _ => FileError::InvalidText,
+        })?;
+        Ok(Self { name, buffer, is_new })
+    }
+
+    pub(crate) fn name(&self) -> &str {
+        self.name.as_str()
+    }
+
+    pub(crate) fn is_new(&self) -> bool {
+        self.is_new
+    }
+
+    pub(crate) fn buffer(&self) -> &EditorBuffer {
+        &self.buffer
+    }
+
+    pub(crate) fn buffer_mut(&mut self) -> &mut EditorBuffer {
+        &mut self.buffer
+    }
+
+    pub(crate) fn save(&mut self, files: &mut RamFs) -> Result<(), FileError> {
+        files.save_editor(&self.name, self.buffer.bytes(), self.is_new)?;
+        self.buffer.mark_saved();
+        self.is_new = false;
+        Ok(())
     }
 }
 

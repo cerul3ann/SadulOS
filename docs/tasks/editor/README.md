@@ -36,7 +36,7 @@
 |---|---|---|---|
 | [OS-63 · Создать буфер редактирования](OS-63_EDITOR_BUFFER.md) | OS-62 + FIX-IRQ1 | DONE | [134+134, QEMU 128/256](CHECKS.md#os-63) |
 | [OS-64 · Разбить текст на экранные строки](OS-64_EDITOR_NAVIGATION.md) | OS-63 | DONE | [138+138, QEMU 128/256](CHECKS.md#os-64) |
-| [OS-65 · Связать черновик с RAMFS](OS-65_EDITOR_SESSION.md) | OS-64 | TODO | — |
+| [OS-65 · Связать черновик с RAMFS](OS-65_EDITOR_SESSION.md) | OS-64 | DONE | [144+144, QEMU 128/256](CHECKS.md#os-65) |
 | [OS-66 · Нарисовать окно Editor](OS-66_EDITOR_WINDOW.md) | OS-65 | TODO | — |
 | [OS-67 · Открывать редактор из Terminal](OS-67_EDIT_COMMAND.md) | OS-66 | TODO | — |
 | [OS-68 · Проверить полный цикл редактирования](OS-68_EDITOR_REGRESSION.md) | OS-67 | TODO | — |

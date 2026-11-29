@@ -187,6 +187,15 @@ impl Shell {
         }
     }
 
+    /// The editor opens and saves through the same file table as dir and type.
+    pub(crate) fn open_editor(&self, name: &str) -> Result<crate::editor::EditorSession, crate::ramfs::Error> {
+        crate::editor::EditorSession::open(&self.files, name)
+    }
+
+    pub(crate) fn save_editor(&mut self, session: &mut crate::editor::EditorSession) -> Result<(), crate::ramfs::Error> {
+        session.save(&mut self.files)
+    }
+
     /// Discard an unfinished line without touching submitted command history.
     pub(crate) fn cancel_input(&mut self) {
         self.line.clear();
@@ -1339,5 +1348,30 @@ mod tests {
         assert_eq!(stats::snapshot(), before);
         drop(executor);
         assert!(stats::snapshot().is_empty());
+    }
+
+    #[test_case]
+    fn shell_editor_session_shares_command_ramfs_without_a_second_store() {
+        let mut shell = Shell::new(TEST_MEMORY);
+        assert_text_rows(&mut shell, "touch Note.txt", &["Created"]);
+        assert_text_rows(&mut shell, "write note.txt keep", &["Written"]);
+        let mut session = shell.open_editor("NOTE.TXT").unwrap();
+        assert_eq!(session.name(), "Note.txt");
+        assert_eq!(session.buffer().bytes(), b"keep");
+        session.buffer_mut().insert(b'!').unwrap();
+        assert_text_rows(&mut shell, "type Note.txt", &["keep"]);
+        shell.save_editor(&mut session).unwrap();
+        assert_text_rows(&mut shell, "type note.txt", &["!keep"]);
+        assert_text_rows(&mut shell, "dir", &["Note.txt  5 bytes", "Files: 1  Bytes: 5"]);
+        let mut new = shell.open_editor("Blank").unwrap();
+        assert_text_rows(&mut shell, "type blank", &["Not found"]);
+        shell.save_editor(&mut new).unwrap();
+        shell.save_editor(&mut new).unwrap();
+        assert_text_rows(&mut shell, "dir", &["Note.txt  5 bytes", "Blank  0 bytes", "Files: 2  Bytes: 5"]);
+        assert_text_rows(&mut shell, "type blank", &[""]);
+        let mut discarded = shell.open_editor("note.txt").unwrap();
+        discarded.buffer_mut().insert(b'x').unwrap();
+        drop(discarded);
+        assert_text_rows(&mut shell, "type Note.txt", &["!keep"]);
     }
 }

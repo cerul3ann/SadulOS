@@ -2,13 +2,13 @@
 use super::{Error, NAME_LIMIT};
 
 #[derive(Clone, Copy, Debug, Eq)]
-pub(super) struct Name {
+pub(crate) struct Name {
     bytes: [u8; NAME_LIMIT],
     len: u8,
 }
 
 impl Name {
-    pub(super) fn parse(text: &str) -> Result<Self, Error> {
+    pub(crate) fn parse(text: &str) -> Result<Self, Error> {
         let input = text.as_bytes();
         if input.is_empty() || input.len() > NAME_LIMIT || !input[0].is_ascii_alphanumeric()
             || !input[1..].iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
@@ -19,7 +19,7 @@ impl Name {
         bytes[..text.len()].copy_from_slice(text.as_bytes());
         Ok(Self { bytes, len: text.len() as u8 })
     }
-    pub(super) fn as_str(&self) -> &str {
+    pub(crate) fn as_str(&self) -> &str {
         core::str::from_utf8(&self.bytes[..self.len as usize]).expect("validated ASCII name")
     }
 }
