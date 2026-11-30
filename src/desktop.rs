@@ -59,7 +59,7 @@ fn draw_base(f: &mut Frame<'_>, clock_text: &[u8; 8]) -> (ColorCode, ColorCode, 
 
 // Stream the formatted ASCII fields straight into the current frame. No heap,
 // second writer lock, terminal print, or change to the terminal cursor.
-fn field(f: &mut Frame<'_>, x: usize, y: usize, color: ColorCode, args: core::fmt::Arguments<'_>) {
+pub(crate) fn field(f: &mut Frame<'_>, x: usize, y: usize, color: ColorCode, args: core::fmt::Arguments<'_>) {
     use core::fmt::{self, Write};
     struct Field<'a, 'b> {
         frame: &'a mut Frame<'b>,
@@ -240,6 +240,15 @@ impl Desktop {
             let face = ColorCode::new(Color::Black, Color::LightGray);
             draw_clock(f, &self.clock_text);
             draw_task_rows(f, &snapshot, face);
+        });
+    }
+
+    /// Draw the Editor component using the same single VGA frame, panel and
+    /// palette as the existing applications. Input routing is added separately.
+    pub(crate) fn render_editor(&self, session: &crate::editor::EditorSession, error: Option<&'static str>) {
+        with_frame(|f| {
+            let (face, cyan, shadow) = draw_base(f, &self.clock_text);
+            crate::editor::view::draw_editor(f, session, error, face, cyan, shadow);
         });
     }
 
@@ -682,5 +691,189 @@ mod tests {
         assert_vga(24,17,b"abcdefghijklmnopqrstuvwx",0x70);
         assert_vga(49,17,b"Waiting",0x70);
         assert_vga(57,17,b"18446744073709551615",0x70);
+    }
+
+    fn assert_editor_frame(session: &crate::editor::EditorSession, clock: &[u8; 8], status: &str) {
+        let words = vga_words();
+        let count = alloc::format!("{}/512", session.buffer().len());
+        let cursor = session.buffer().cursor();
+        for y in 0..25 {
+            let mut row = [b' '; 80];
+            let mut attrs = [0x17; 80];
+            if y == 0 {
+                attrs.fill(0x70);
+                overlay(&mut row, 1, b"SadulOS");
+                overlay(&mut row, 56, clock);
+                overlay(&mut row, 70, b"VGA 80x25");
+            } else if y == 24 {
+                attrs.fill(0x30);
+                overlay(&mut row, 1, b"F2 Save");
+                overlay(&mut row, 28, b"Esc Close");
+            }
+            if (5..=21).contains(&y) { attrs[75] = 0x00; }
+            if y == 21 { attrs[6..76].fill(0x00); }
+            if (4..=20).contains(&y) {
+                attrs[5..75].fill(0x70);
+                if y == 4 || y == 20 {
+                    row[5] = b'+';
+                    row[74] = b'+';
+                    row[6..74].fill(b'-');
+                    if y == 4 { overlay(&mut row, 36, b" Editor "); }
+                } else {
+                    row[5] = b'|';
+                    row[74] = b'|';
+                }
+            }
+            if y == 6 {
+                overlay(&mut row, 8, b"File: ");
+                overlay(&mut row, 14, session.name().as_bytes());
+            }
+            if (7..=15).contains(&y) {
+                let start = (y - 7) * 64;
+                for x in 8..72 {
+                    let i = start + x - 8;
+                    row[x] = session.buffer().bytes().get(i).copied().unwrap_or(b' ');
+                    attrs[x] = if i == cursor { 0x30 } else { 0x70 };
+                }
+            }
+            if y == 17 {
+                overlay(&mut row, 8, status.as_bytes());
+                overlay(&mut row, 62, count.as_bytes());
+            }
+            for x in 0..80 {
+                assert_eq!(words[y * 80 + x], u16::from_le_bytes([row[x], attrs[x]]),
+                    "editor VGA cell ({}, {})", x, y);
+            }
+        }
+    }
+
+    #[test_case]
+    fn editor_window_draws_all_512_bytes_and_eof_and_min_max_names_in_guest_vga() {
+        use crate::{editor::EditorSession, ramfs::RamFs};
+        let mut files = RamFs::new();
+        let mut desktop = Desktop::new(MemoryStats { regions: 0, bytes: 0 });
+        desktop.update_clock(*b"12:34:56");
+        let empty = EditorSession::open(&files, "A").unwrap();
+        desktop.render_editor(&empty, None);
+        assert_editor_frame(&empty, b"12:34:56", "NEW");
+        assert!(files.entries().next().is_none());
+
+        let name = "123456789012345678901234";
+        let mut payload = [0; 512];
+        for (i, byte) in payload.iter_mut().enumerate() { *byte = b' ' + (i % 95) as u8; }
+        files.touch(name).unwrap();
+        files.write(name, core::str::from_utf8(&payload).unwrap()).unwrap();
+        let mut full = EditorSession::open(&files, name).unwrap();
+        full.buffer_mut().set_cursor(512).unwrap();
+        desktop.render_editor(&full, None);
+        assert_editor_frame(&full, b"12:34:56", "SAVED");
+        assert_vga(8, 15, b" ", 0x30);
+        assert_eq!(full.buffer().original(), &payload);
+        assert_eq!(full.buffer().bytes(), &payload);
+        assert_eq!(full.buffer().cursor(), 512);
+        assert!(!full.is_new() && !full.buffer().is_dirty());
+        assert_eq!(files.read(name).unwrap().as_bytes(), &payload);
+    }
+
+    #[test_case]
+    fn editor_window_replaces_full_frame_with_short_text_and_moves_software_cursor() {
+        use crate::{editor::{EditorSession, Navigation}, ramfs::RamFs};
+        let mut files = RamFs::new();
+        let name = "long-name-12345678901234";
+        let mut payload = [b'z'; 512];
+        payload[0] = b' ';
+        payload[1] = b'A';
+        payload[62] = b'~';
+        files.touch(name).unwrap();
+        files.write(name, core::str::from_utf8(&payload).unwrap()).unwrap();
+        let mut full = EditorSession::open(&files, name).unwrap();
+        let desktop = Desktop::new(MemoryStats { regions: 0, bytes: 0 });
+        full.buffer_mut().set_cursor(512).unwrap();
+        desktop.render_editor(&full, None);
+        assert_editor_frame(&full, b"--:--:--", "SAVED");
+        while full.buffer().len() > 63 { assert!(full.buffer_mut().backspace()); }
+        full.buffer_mut().set_cursor(0).unwrap();
+        desktop.render_editor(&full, None);
+        assert_editor_frame(&full, b"--:--:--", "MODIFIED");
+        assert_vga(8, 7, b" ", 0x30); // actual space, same ASCII, changed background
+        assert_vga(8, 15, b" ", 0x70); // old EOF cursor cleared
+        full.buffer_mut().move_cursor(Navigation::Right);
+        desktop.render_editor(&full, None);
+        assert_editor_frame(&full, b"--:--:--", "MODIFIED");
+        assert_vga(8, 7, b" ", 0x70);
+        assert_vga(9, 7, b"A", 0x30);
+        assert_eq!(full.buffer().original(), &payload);
+        assert_eq!(full.buffer().bytes(), &payload[..63]);
+        assert_eq!(files.read(name).unwrap().as_bytes(), &payload);
+        full.save(&mut files).unwrap();
+        desktop.render_editor(&full, None);
+        assert_editor_frame(&full, b"--:--:--", "SAVED");
+        let short = EditorSession::open(&files, "X").unwrap();
+        desktop.render_editor(&short, None);
+        assert_editor_frame(&short, b"--:--:--", "NEW"); // old long name/status gone
+    }
+
+    #[test_case]
+    fn editor_window_status_and_count_follow_actual_new_modified_full_saved_and_errors() {
+        use crate::{editor::{EditorSession, BufferError}, ramfs::{RamFs, Error}};
+        let mut files = RamFs::new();
+        let mut session = EditorSession::open(&files, "New.txt").unwrap();
+        let desktop = Desktop::new(MemoryStats { regions: 0, bytes: 0 });
+        desktop.render_editor(&session, None);
+        assert_editor_frame(&session, b"--:--:--", "NEW");
+        session.buffer_mut().insert(b'!').unwrap();
+        desktop.render_editor(&session, None);
+        assert_editor_frame(&session, b"--:--:--", "MODIFIED");
+        for _ in 1..512 { session.buffer_mut().insert(b'x').unwrap(); }
+        let error = session.buffer_mut().insert(b'q').unwrap_err();
+        assert_eq!(error, BufferError::Full);
+        desktop.render_editor(&session, Some(error.message()));
+        assert_editor_frame(&session, b"--:--:--", "Full");
+        assert_vga(62, 17, b"512/512", 0x70);
+        assert_eq!(session.buffer().cursor(), 512);
+        assert_eq!(session.buffer().len(), 512);
+        assert!(session.buffer().is_dirty() && session.is_new());
+        assert!(files.entries().next().is_none());
+        for i in 0..16 {
+            let name = [b'A' + i as u8];
+            files.touch(core::str::from_utf8(&name).unwrap()).unwrap();
+        }
+        let error = session.save(&mut files).unwrap_err();
+        assert_eq!(error, Error::Full);
+        desktop.render_editor(&session, Some(error.message()));
+        assert_editor_frame(&session, b"--:--:--", "Directory full");
+        assert!(session.buffer().is_dirty() && session.is_new());
+        assert_eq!(files.entries().count(), 16);
+        files.delete("A").unwrap();
+        session.save(&mut files).unwrap();
+        desktop.render_editor(&session, None);
+        assert_editor_frame(&session, b"--:--:--", "SAVED");
+        assert_eq!(session.buffer().original(), session.buffer().bytes());
+        assert!(!session.is_new() && !session.buffer().is_dirty());
+    }
+
+    #[test_case]
+    fn editor_component_clock_patch_uses_shared_header_and_keeps_all_other_words() {
+        use crate::{editor::EditorSession, ramfs::RamFs};
+        let files = RamFs::new();
+        let mut session = EditorSession::open(&files, "Clock.txt").unwrap();
+        for byte in b" a  b " { session.buffer_mut().insert(*byte).unwrap(); }
+        session.buffer_mut().set_cursor(3).unwrap();
+        let mut desktop = Desktop::new(MemoryStats { regions: 0, bytes: 0 });
+        desktop.update_clock(*b"12:34:56");
+        desktop.render_editor(&session, None);
+        // OS66 explicitly draws the component, but leaves production Screen
+        // routing unchanged. Exercise the exact shared clock patch used by
+        // non-Terminal/non-Manager windows, without pretending to enter Editor.
+        assert_clock_patch(&mut desktop, *b"12:34:56", *b"23:45:07");
+        assert_clock_patch(&mut desktop, *b"23:45:07", *b"--:--:--");
+        assert_editor_frame(&session, b"--:--:--", "MODIFIED");
+        assert_eq!(session.name(), "Clock.txt");
+        assert_eq!(session.buffer().bytes(), b" a  b ");
+        assert_eq!(session.buffer().original(), b"");
+        assert_eq!(session.buffer().cursor(), 3);
+        assert!(session.is_new() && session.buffer().is_dirty());
+        assert!(files.entries().next().is_none());
+        assert_eq!(desktop.screen(), Screen::Menu);
     }
 }

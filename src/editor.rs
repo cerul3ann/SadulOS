@@ -1,6 +1,7 @@
-//! Bounded printable ASCII editor and owned RAMFS document session. No screen.
+//! Bounded printable ASCII editor, owned RAMFS session and coordinate view.
 
 mod layout;
+pub(crate) mod view;
 pub use layout::{Navigation, ROW_WIDTH, TEXT_ROWS};
 
 use crate::ramfs::{Error as FileError, Name, RamFs};
@@ -12,6 +13,16 @@ pub enum BufferError {
     Full,
     InvalidText,
     InvalidPosition,
+}
+
+impl BufferError {
+    pub(crate) fn message(self) -> &'static str {
+        match self {
+            Self::Full => "Full",
+            Self::InvalidText => "Invalid text",
+            Self::InvalidPosition => "Invalid position",
+        }
+    }
 }
 
 /// An owned saved text and independent draft, each with a fixed capacity.

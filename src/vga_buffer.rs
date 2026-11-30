@@ -753,3 +753,47 @@ fn terminal_clock_update_is_model_only_and_preserves_writer() {
         }
     });
 }
+
+#[test_case]
+fn editor_frame_keeps_console_writer_and_hidden_crtc_cursor() {
+    use crate::{desktop::Desktop, editor::EditorSession, ramfs::RamFs, stats::MemoryStats};
+    use x86_64::instructions::{interrupts, port::Port};
+    let files = RamFs::new();
+    let mut session = EditorSession::open(&files, "Cursor.txt").unwrap();
+    session.buffer_mut().insert(b' ').unwrap();
+    session.buffer_mut().set_cursor(0).unwrap();
+    let mut desktop = Desktop::new(MemoryStats { regions: 0, bytes: 0 });
+    interrupts::without_interrupts(|| {
+        // Read actual guest CRTC Cursor Start; restore the selected register.
+        let read_start = || unsafe {
+            let mut index = Port::<u8>::new(0x3d4);
+            let mut data = Port::<u8>::new(0x3d5);
+            let previous = index.read();
+            index.write(0x0a);
+            let start = data.read();
+            index.write(previous);
+            (previous, start)
+        };
+        let (previous_index, before) = read_start();
+        hide_hardware_cursor();
+        let hidden = read_start();
+        assert_eq!(hidden, (previous_index, before | 0x20));
+        let saved = {
+            let mut writer = WRITER.lock();
+            let saved = (writer.column_position, writer.color_code);
+            writer.column_position = 12;
+            writer.color_code = ColorCode(0x0a);
+            saved
+        };
+        desktop.render_editor(&session, None);
+        desktop.update_clock(*b"23:45:07");
+        assert_eq!(read_start(), hidden);
+        let mut writer = WRITER.lock();
+        assert_eq!(writer.column_position, 12);
+        assert_eq!(writer.color_code, ColorCode(0x0a));
+        assert_eq!(writer.buffer.chars[7][8].read(), expected(b' ', ColorCode(0x30)));
+        assert_eq!(writer.buffer.chars[7][9].read(), expected(b' ', ColorCode(0x70)));
+        writer.column_position = saved.0;
+        writer.color_code = saved.1;
+    });
+}
