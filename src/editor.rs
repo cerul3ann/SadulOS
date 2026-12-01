@@ -157,6 +157,17 @@ impl EditorBuffer {
     }
 }
 
+/// A decoded editor event, independent of the PS/2 decoder's key layout.
+#[derive(Clone, Copy)]
+pub(crate) enum EditorKey {
+    Insert(u8),
+    Move(Navigation),
+    Backspace,
+    Delete,
+    Save,
+    Escape,
+}
+
 /// One document owns its name and both texts across input events. Opening
 /// an absent valid name is not a filesystem operation until save succeeds.
 pub(crate) struct EditorSession {

@@ -48,6 +48,7 @@ pub(super) const GROUPS: &[&[Command]] = &[
         command("del", "del NAME", "Delete one RAM file."),
         command("rename", "rename OLD NEW", "Rename one RAM file without replacing another."),
         command("copy", "copy SRC DST", "Copy a RAM file to a new, independent file."),
+        command("edit", "edit NAME", "Open a RAM file in the text editor."),
     ],
 ];
 

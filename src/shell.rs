@@ -114,7 +114,7 @@ pub(crate) struct Shell {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Action { Stay, Menu }
+pub(crate) enum Action { Stay, Menu, Edit(crate::ramfs::Name) }
 #[derive(Clone, Copy)]
 pub(crate) enum EditKey { Left, Right, Up, Down, Tab }
 
@@ -317,6 +317,25 @@ impl Shell {
                 if command == "menu" && argument.is_empty() {
                     self.cancel_input();
                     return Action::Menu; // The router draws the menu; no terminal prompt.
+                }
+                if command == "edit" {
+                    // Validate one complete filename before emitting an opening
+                    // action. The existing parser already trims outer spaces.
+                    let name = if argument.is_empty() || argument.contains(' ') {
+                        Err("Usage: edit NAME")
+                    } else {
+                        crate::ramfs::Name::parse(argument).map_err(crate::ramfs::Error::message)
+                    };
+                    self.cancel_input();
+                    return match name {
+                        Ok(name) => Action::Edit(name), // No prompt until Editor closes.
+                        Err(message) => {
+                            emit(Output::NewLine);
+                            emit(Output::Error(message));
+                            emit(Output::Prompt);
+                            Action::Stay
+                        }
+                    };
                 }
                 if command == "clear" {
                     emit(Output::ClearScreen);
@@ -878,7 +897,7 @@ mod tests {
     fn shell_commands_report_only_supported_commands_and_preserve_arguments() {
         let mut shell = Shell::new(TEST_MEMORY);
         let mut output = TestOutput::new();
-        assert_text_rows(&mut shell, "help", &["help echo clear about ticks mem history", "ver uptime cpu sysinfo date time ps", "calc menu color neofetch", "reboot shutdown", "dir touch write type del rename copy"]);
+        assert_text_rows(&mut shell, "help", &["help echo clear about ticks mem history", "ver uptime cpu sysinfo date time ps", "calc menu color neofetch", "reboot shutdown", "dir touch write type del rename copy edit"]);
         output.submit(&mut shell, "echo  one  two");
         assert_eq!(output.last_response(), b"one  two");
         output.submit(&mut shell, "about");
@@ -1330,7 +1349,7 @@ mod tests {
     #[test_case]
     fn ps_is_one_help_topic_completes_and_rejects_argument_without_mutating_tasks() {
         use crate::task::{Task, executor::Executor, stats};
-        assert_eq!(super::commands::all().count(), 27);
+        assert_eq!(super::commands::all().count(), 28);
         let mut shell = Shell::new(TEST_MEMORY);
         assert_text_rows(&mut shell, "help ps", &["ps", "List live tasks and executor poll counts."]);
         shell.handle_char('p', |_| {});
@@ -1373,5 +1392,33 @@ mod tests {
         discarded.buffer_mut().insert(b'x').unwrap();
         drop(discarded);
         assert_text_rows(&mut shell, "type Note.txt", &["!keep"]);
+    }
+
+    #[test_case]
+    fn edit_command_validates_before_action_and_records_once_without_prompt() {
+        use super::Action;
+        let mut shell = Shell::new(TEST_MEMORY);
+        assert_eq!(super::commands::all().count(), 28);
+        assert_text_rows(&mut shell, "help edit", &["edit NAME", "Open a RAM file in the text editor."]);
+        for request in ["edit", "edit a b", "edit a  b"] {
+            assert_text_rows(&mut shell, request, &["Usage: edit NAME"]);
+        }
+        for request in ["edit .bad", "edit a/b", "edit 1234567890123456789012345"] {
+            assert_text_rows(&mut shell, request, &["Invalid name"]);
+        }
+        assert!(shell.files.entries().next().is_none());
+        for ch in "edi".chars() { shell.handle_char(ch, |_| {}); }
+        shell.complete(|_| panic!("edit unique completion"));
+        assert_eq!(shell.line.as_str(), "edit");
+        for ch in " NoTe.TXT".chars() { shell.handle_char(ch, |_| {}); }
+        let action = shell.handle_char('\n', |_| panic!("opening must not emit terminal output"));
+        match action {
+            Action::Edit(name) => assert_eq!(name.as_str(), "NoTe.TXT"),
+            _ => panic!("expected owned edit name"),
+        }
+        assert!(shell.line.as_str().is_empty());
+        assert_eq!(shell.cursor, 0);
+        assert_eq!(shell.history.iter().filter(|s| *s == "edit NoTe.TXT").count(), 1);
+        assert!(shell.files.entries().next().is_none());
     }
 }

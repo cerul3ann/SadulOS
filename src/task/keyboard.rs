@@ -2,6 +2,7 @@ use super::clock;
 use crate::{
     println,
     desktop::{Desktop, MenuKey, Screen},
+    editor::{EditorKey, Navigation},
     shell::{Action, BANNER, EditKey, Shell},
     stats::MemoryStats,
     vga_buffer,
@@ -161,9 +162,46 @@ fn return_to_menu(desktop: &mut Desktop, shell: &mut Shell) {
     if desktop.navigate(MenuKey::Escape) { desktop.render_menu(); }
 }
 
+fn render_terminal(shell: &Shell) {
+    // Coordinate frames never change the normal writer palette.
+    vga_buffer::clear_screen();
+    println!("{}", BANNER);
+    vga_buffer::prompt();
+    shell.redraw();
+}
+
+fn editor_key(key: DecodedKey) -> Option<EditorKey> {
+    use pc_keyboard::{DecodedKey::{RawKey, Unicode}, KeyCode};
+    Some(match key {
+        Unicode('\x1b') | RawKey(KeyCode::Escape) => EditorKey::Escape,
+        RawKey(KeyCode::F2) => EditorKey::Save,
+        RawKey(KeyCode::ArrowLeft) => EditorKey::Move(Navigation::Left),
+        RawKey(KeyCode::ArrowRight) => EditorKey::Move(Navigation::Right),
+        RawKey(KeyCode::ArrowUp) => EditorKey::Move(Navigation::Up),
+        RawKey(KeyCode::ArrowDown) => EditorKey::Move(Navigation::Down),
+        RawKey(KeyCode::Home) => EditorKey::Move(Navigation::Home),
+        RawKey(KeyCode::End) => EditorKey::Move(Navigation::End),
+        Unicode('\x08') | RawKey(KeyCode::Backspace) => EditorKey::Backspace,
+        // The US104 layout decodes the Set1 E0 53 Delete key as DEL.
+        Unicode('\x7f') | RawKey(KeyCode::Delete) => EditorKey::Delete,
+        Unicode(ch @ ' '..='~') => EditorKey::Insert(ch as u8),
+        _ => return None, // Enter, Tab, modifier and nonprintable events.
+    })
+}
+
 /// Route by the screen that received the event; never redispatch an opening key.
 fn route(key: DecodedKey, desktop: &mut Desktop, shell: &mut Shell) {
     use pc_keyboard::{DecodedKey::{RawKey, Unicode}, KeyCode};
+    // Editor owns Escape before the generic desktop-menu branch.
+    if desktop.screen() == Screen::Editor {
+        if let Some(key) = editor_key(key) {
+            if desktop.editor_input(key, shell) {
+                shell.cancel_input();
+                render_terminal(shell);
+            }
+        }
+        return;
+    }
     if matches!(key, Unicode('\x1b') | RawKey(KeyCode::Escape)) {
         return_to_menu(desktop, shell);
         return;
@@ -182,13 +220,8 @@ fn route(key: DecodedKey, desktop: &mut Desktop, shell: &mut Shell) {
                 Screen::Calculator => desktop.render_calculator(),
                 Screen::SystemInfo => desktop.render_system_info(),
                 Screen::TaskManager => desktop.render_task_manager(),
-                Screen::Terminal => {
-                    // Frame drawing never changes the ordinary writer's color.
-                    vga_buffer::clear_screen();
-                    println!("{}", BANNER);
-                    vga_buffer::prompt();
-                    shell.redraw();
-                }
+                Screen::Terminal => render_terminal(shell),
+                Screen::Editor => {} // Not a menu entry.
             }
         }
         Screen::Terminal => {
@@ -198,7 +231,19 @@ fn route(key: DecodedKey, desktop: &mut Desktop, shell: &mut Shell) {
                 RawKey(KeyCode::ArrowUp) => shell.edit(EditKey::Up),
                 RawKey(KeyCode::ArrowDown) => shell.edit(EditKey::Down),
                 Unicode('\t') | RawKey(KeyCode::Tab) => shell.edit(EditKey::Tab),
-                Unicode(ch) if shell.on_char(ch) == Action::Menu => return_to_menu(desktop, shell),
+                Unicode(ch) => match shell.on_char(ch) {
+                    Action::Stay => {}
+                    Action::Menu => return_to_menu(desktop, shell),
+                    Action::Edit(name) => match shell.open_editor(name.as_str()) {
+                        Ok(session) => desktop.open_editor(session),
+                        Err(error) => {
+                            println!();
+                            vga_buffer::error_line(error.message());
+                            vga_buffer::prompt();
+                            shell.redraw();
+                        }
+                    }
+                },
                 _ => {}
             }
         }
@@ -222,6 +267,7 @@ fn route(key: DecodedKey, desktop: &mut Desktop, shell: &mut Shell) {
                 desktop.refresh_task_manager();
             }
         }
+        Screen::Editor => {} // Handled above, including both Escape encodings.
     }
 }
 
@@ -318,6 +364,220 @@ mod tests {
         route(Unicode('\x1b'), &mut d, &mut shell);
         assert_eq!(d.screen(), Screen::Menu);
         assert_eq!(d.selected(), Screen::Terminal);
+    }
+
+    // Exercise genuine Set1 make/break through the desktop decoder and the
+    // same route used by the running desktop. External QEMU tests separately
+    // send physical emulated PS/2 keys, rather than calling this helper.
+    fn edit_raw(decoder: &mut DesktopDecoder, desktop: &mut Desktop, shell: &mut Shell, code: u16) {
+        let byte = code as u8;
+        for data in [byte, byte | 0x80] {
+            if code >> 8 == 0xe0 {
+                assert!(decoder.decode(0, 0xe0).is_none());
+            }
+            if let Some(key) = decoder.decode(0, data) { route(key, desktop, shell); }
+        }
+    }
+
+    fn edit_text(decoder: &mut DesktopDecoder, desktop: &mut Desktop, shell: &mut Shell, text: &str) {
+        for byte in text.bytes() {
+            let code = match byte {
+                _ if b"qwertyuiop".contains(&byte) => 0x10 + b"qwertyuiop".iter().position(|&b| b == byte).unwrap() as u16,
+                _ if b"asdfghjkl".contains(&byte) => 0x1e + b"asdfghjkl".iter().position(|&b| b == byte).unwrap() as u16,
+                _ if b"zxcvbnm".contains(&byte) => 0x2c + b"zxcvbnm".iter().position(|&b| b == byte).unwrap() as u16,
+                b'1'..=b'9' => 0x02 + (byte - b'1') as u16,
+                b'0' => 0x0b, b' ' => 0x39, b'.' => 0x34, b'\n' => 0x1c,
+                _ => panic!("unsupported test key"),
+            };
+            edit_raw(decoder, desktop, shell, code);
+        }
+    }
+
+    fn editor_vga() -> [u16; 2000] {
+        let _guard = crate::vga_buffer::WRITER.lock();
+        core::array::from_fn(|i| unsafe { core::ptr::read_volatile((0xb8000 + 2 * i) as *const u16) })
+    }
+
+    fn editor_text_at(x: usize, y: usize, text: &[u8]) {
+        let words = editor_vga();
+        for (i, &byte) in text.iter().enumerate() {
+            assert_eq!(words[y * 80 + x + i] as u8, byte, "editor text at ({},{})", x+i, y);
+        }
+    }
+
+    #[test_case]
+    fn set1_editor_edit_save_close_single_shell_history_and_special_keys() {
+        let memory = MemoryStats { regions: 0, bytes: 0 };
+        let mut desktop = Desktop::new(memory);
+        let mut shell = Shell::new(memory);
+        let mut decoder = DesktopDecoder::new(0);
+        edit_raw(&mut decoder, &mut desktop, &mut shell, 0x1c);
+        edit_text(&mut decoder, &mut desktop, &mut shell, "color 0a\nedit note.txt\n");
+        assert_eq!(desktop.screen(), Screen::Editor);
+        editor_text_at(8, 17, b"NEW");
+        edit_text(&mut decoder, &mut desktop, &mut shell, "helo");
+        edit_raw(&mut decoder, &mut desktop, &mut shell, 0xe04b); // left
+        edit_text(&mut decoder, &mut desktop, &mut shell, "l");
+        edit_raw(&mut decoder, &mut desktop, &mut shell, 0xe047); // home
+        edit_text(&mut decoder, &mut desktop, &mut shell, "x");
+        edit_raw(&mut decoder, &mut desktop, &mut shell, 0xe047);
+        edit_raw(&mut decoder, &mut desktop, &mut shell, 0xe053); // Delete -> Unicode DEL
+        edit_raw(&mut decoder, &mut desktop, &mut shell, 0xe04f); // end
+        edit_text(&mut decoder, &mut desktop, &mut shell, "z");
+        edit_raw(&mut decoder, &mut desktop, &mut shell, 0x0e); // backspace
+        editor_text_at(8, 7, b"hello ");
+        editor_text_at(8, 17, b"MODIFIED");
+        let before = editor_vga();
+        edit_raw(&mut decoder, &mut desktop, &mut shell, 0x1c);
+        edit_raw(&mut decoder, &mut desktop, &mut shell, 0x0f);
+        assert_eq!(editor_vga(), before); // Enter and Tab are inert
+        assert!(shell.open_editor("note.txt").unwrap().is_new());
+        edit_raw(&mut decoder, &mut desktop, &mut shell, 0x3c); // F2
+        assert_eq!(desktop.screen(), Screen::Editor);
+        editor_text_at(8, 17, b"SAVED");
+        assert_eq!(shell.open_editor("NOTE.TXT").unwrap().buffer().bytes(), b"hello");
+        edit_raw(&mut decoder, &mut desktop, &mut shell, 0x01); // escape
+        assert_eq!(desktop.screen(), Screen::Terminal);
+        let frame = editor_vga();
+        assert_eq!(&frame[24*80..24*80+4].iter().map(|w| *w as u8).collect::<alloc::vec::Vec<_>>(), b"os> ");
+        assert_eq!(frame[24*80+5] >> 8, 0x0a);
+        let plain = frame.iter().map(|w| *w as u8).collect::<alloc::vec::Vec<_>>();
+        assert_eq!(plain.windows(4).filter(|s| *s == b"os> ").count(), 1);
+        edit_text(&mut decoder, &mut desktop, &mut shell, "history\n");
+        let frame = editor_vga();
+        let plain = frame.iter().map(|w| *w as u8).collect::<alloc::vec::Vec<_>>();
+        assert_eq!(plain.windows(13).filter(|s| *s == b"edit note.txt").count(), 1);
+        assert_eq!(plain.windows(5).filter(|s| *s == b"hello").count(), 0);
+        edit_text(&mut decoder, &mut desktop, &mut shell, "type note.txt\n");
+        editor_text_at(0, 23, b"hello");
+    }
+
+    #[test_case]
+    fn set1_editor_new_empty_and_dirty_confirmation_cancels_or_discards_only_unsaved() {
+        let memory = MemoryStats { regions: 0, bytes: 0 };
+        let mut desktop = Desktop::new(memory);
+        let mut shell = Shell::new(memory);
+        let mut decoder = DesktopDecoder::new(0);
+        edit_raw(&mut decoder, &mut desktop, &mut shell, 0x1c);
+        edit_text(&mut decoder, &mut desktop, &mut shell, "edit empty.txt\n");
+        edit_raw(&mut decoder, &mut desktop, &mut shell, 0x01);
+        assert_eq!(desktop.screen(), Screen::Terminal);
+        assert!(shell.open_editor("empty.txt").unwrap().is_new());
+        edit_text(&mut decoder, &mut desktop, &mut shell, "edit empty.txt\n");
+        edit_raw(&mut decoder, &mut desktop, &mut shell, 0x3c);
+        edit_raw(&mut decoder, &mut desktop, &mut shell, 0x3c);
+        assert!(!shell.open_editor("empty.txt").unwrap().is_new());
+        assert!(shell.open_editor("empty.txt").unwrap().buffer().is_empty());
+        edit_text(&mut decoder, &mut desktop, &mut shell, "base");
+        edit_raw(&mut decoder, &mut desktop, &mut shell, 0x3c);
+        edit_text(&mut decoder, &mut desktop, &mut shell, "new");
+        edit_raw(&mut decoder, &mut desktop, &mut shell, 0xe04b);
+        let modified = editor_vga();
+        edit_raw(&mut decoder, &mut desktop, &mut shell, 0x01);
+        assert_eq!(desktop.screen(), Screen::Editor);
+        editor_text_at(8, 17, b"Discard changes? Y/N");
+        let confirm = editor_vga();
+        assert!(!desktop.navigate(MenuKey::Escape)); // generic menu route cannot bypass modal
+        for code in [0x3c, 0xe04b, 0xe053, 0x1c, 0x0f, 0x2d] {
+            edit_raw(&mut decoder, &mut desktop, &mut shell, code);
+            assert_eq!(editor_vga(), confirm);
+        }
+        edit_text(&mut decoder, &mut desktop, &mut shell, "n");
+        assert_eq!(editor_vga(), modified);
+        edit_raw(&mut decoder, &mut desktop, &mut shell, 0x01);
+        edit_raw(&mut decoder, &mut desktop, &mut shell, 0x01);
+        assert_eq!(editor_vga(), modified);
+        edit_raw(&mut decoder, &mut desktop, &mut shell, 0x01);
+        edit_text(&mut decoder, &mut desktop, &mut shell, "y");
+        assert_eq!(desktop.screen(), Screen::Terminal);
+        assert_eq!(shell.open_editor("EMPTY.TXT").unwrap().buffer().bytes(), b"base");
+        edit_text(&mut decoder, &mut desktop, &mut shell, "dir\n");
+        editor_text_at(0, 22, b"empty.txt  4 bytes");
+        editor_text_at(0, 23, b"Files: 1  Bytes: 4");
+    }
+
+    #[test_case]
+    fn set1_editor_failed_f2_retains_draft_and_error_across_confirmation_and_clock() {
+        let memory = MemoryStats { regions: 0, bytes: 0 };
+        let mut desktop = Desktop::new(memory);
+        let mut shell = Shell::new(memory);
+        let mut decoder = DesktopDecoder::new(0);
+        for i in 0..16 {
+            let name = [b'A' + i as u8];
+            let mut session = shell.open_editor(core::str::from_utf8(&name).unwrap()).unwrap();
+            session.buffer_mut().insert(b'z').unwrap();
+            shell.save_editor(&mut session).unwrap();
+        }
+        edit_raw(&mut decoder, &mut desktop, &mut shell, 0x1c);
+        edit_text(&mut decoder, &mut desktop, &mut shell, "edit next.txt\ndraft");
+        edit_raw(&mut decoder, &mut desktop, &mut shell, 0xe04b);
+        edit_raw(&mut decoder, &mut desktop, &mut shell, 0x3c);
+        assert_eq!(desktop.screen(), Screen::Editor);
+        editor_text_at(8, 17, b"Directory full");
+        editor_text_at(8, 7, b"draft ");
+        let before = editor_vga();
+        desktop.update_clock(*b"12:34:56");
+        let after = editor_vga();
+        for i in 0..2000 {
+            if (56..64).contains(&i) { assert_eq!(after[i], u16::from_le_bytes([b"12:34:56"[i-56],0x70])); }
+            else { assert_eq!(before[i], after[i]); }
+        }
+        edit_raw(&mut decoder, &mut desktop, &mut shell, 0x01);
+        let confirm = editor_vga();
+        desktop.update_clock(*b"23:45:07");
+        let next = editor_vga();
+        for i in 0..2000 {
+            if (56..64).contains(&i) { assert_eq!(next[i], u16::from_le_bytes([b"23:45:07"[i-56],0x70])); }
+            else { assert_eq!(confirm[i], next[i]); }
+        }
+        edit_text(&mut decoder, &mut desktop, &mut shell, "n");
+        editor_text_at(8, 17, b"Directory full");
+        let resumed = editor_vga();
+        for i in 0..2000 {
+            if !(56..64).contains(&i) { assert_eq!(after[i], resumed[i]); }
+        }
+        edit_raw(&mut decoder, &mut desktop, &mut shell, 0x01);
+        edit_text(&mut decoder, &mut desktop, &mut shell, "y");
+        assert_eq!(desktop.screen(), Screen::Terminal);
+        assert!(shell.open_editor("next.txt").unwrap().is_new());
+        for i in 0..16 {
+            let name = [b'A' + i as u8];
+            assert_eq!(shell.open_editor(core::str::from_utf8(&name).unwrap()).unwrap().buffer().bytes(), b"z");
+        }
+    }
+
+    #[test_case]
+    fn set1_editor_full_512_eof_vertical_home_end_and_513th_rejection() {
+        let memory = MemoryStats { regions: 0, bytes: 0 };
+        let mut desktop = Desktop::new(memory);
+        let mut shell = Shell::new(memory);
+        let mut decoder = DesktopDecoder::new(0);
+        edit_raw(&mut decoder, &mut desktop, &mut shell, 0x1c);
+        edit_text(&mut decoder, &mut desktop, &mut shell, "edit full.txt\n");
+        for _ in 0..512 { edit_raw(&mut decoder, &mut desktop, &mut shell, 0x1e); }
+        editor_text_at(62, 17, b"512/512");
+        assert_eq!(editor_vga()[15*80+8], u16::from_le_bytes([b' ',0x30]));
+        edit_raw(&mut decoder, &mut desktop, &mut shell, 0x30); // 513th
+        editor_text_at(8, 17, b"Full");
+        edit_raw(&mut decoder, &mut desktop, &mut shell, 0xe048); // up row7 col0
+        assert_eq!(editor_vga()[14*80+8], u16::from_le_bytes([b'a',0x30]));
+        edit_raw(&mut decoder, &mut desktop, &mut shell, 0xe04f); // end row7 col63
+        assert_eq!(editor_vga()[14*80+71], u16::from_le_bytes([b'a',0x30]));
+        edit_raw(&mut decoder, &mut desktop, &mut shell, 0xe050); // down clamp EOF
+        assert_eq!(editor_vga()[15*80+8], u16::from_le_bytes([b' ',0x30]));
+        edit_raw(&mut decoder, &mut desktop, &mut shell, 0xe04d); // right no-op
+        assert_eq!(editor_vga()[15*80+8], u16::from_le_bytes([b' ',0x30]));
+        edit_raw(&mut decoder, &mut desktop, &mut shell, 0x0e);
+        edit_raw(&mut decoder, &mut desktop, &mut shell, 0x30);
+        edit_raw(&mut decoder, &mut desktop, &mut shell, 0x3c);
+        let file = shell.open_editor("FULL.TXT").unwrap();
+        assert!(!file.is_new());
+        assert_eq!(file.buffer().len(), 512);
+        assert!(file.buffer().bytes()[..511].iter().all(|&b| b == b'a'));
+        assert_eq!(file.buffer().bytes()[511], b'b');
+        editor_text_at(8, 17, b"SAVED");
+        edit_raw(&mut decoder, &mut desktop, &mut shell, 0x01);
+        assert_eq!(desktop.screen(), Screen::Terminal);
     }
 }
 

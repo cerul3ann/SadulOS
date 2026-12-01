@@ -1,5 +1,7 @@
 //! Desktop navigation and its VGA menu. Input decoding stays outside this module.
 use crate::calculator::Calculator;
+use crate::editor::{EditorKey, EditorSession};
+use crate::shell::Shell;
 use crate::stats::MemoryStats;
 use crate::vga_buffer::{with_frame, Color, ColorCode, Frame};
 
@@ -10,6 +12,7 @@ pub enum Screen {
     Calculator,
     SystemInfo,
     TaskManager,
+    Editor,
 }
 
 #[derive(Clone, Copy)]
@@ -27,6 +30,12 @@ const APPS: [(Screen, &str); 4] = [
     (Screen::TaskManager, "Task Manager"),
 ];
 
+struct ActiveEditor {
+    session: EditorSession,
+    error: Option<&'static str>,
+    confirming: bool,
+}
+
 pub struct Desktop {
     screen: Screen,
     choice: usize,
@@ -34,6 +43,7 @@ pub struct Desktop {
     memory: MemoryStats,
     sample_ticks: u64,
     clock_text: [u8; 8],
+    editor: Option<ActiveEditor>,
 }
 
 fn draw_clock(f: &mut Frame<'_>, text: &[u8; 8]) {
@@ -111,7 +121,7 @@ fn draw_task_rows(f: &mut Frame<'_>, snapshot: &crate::task::stats::TaskSnapshot
 
 impl Desktop {
     pub fn new(memory: MemoryStats) -> Self {
-        Self { screen: Screen::Menu, choice: 0, calculator: Calculator::new(), memory, sample_ticks: 0, clock_text: *b"--:--:--" }
+        Self { screen: Screen::Menu, choice: 0, calculator: Calculator::new(), memory, sample_ticks: 0, clock_text: *b"--:--:--", editor: None }
     }
 
     /// The desktop is the only owner of the display. Terminal has no header:
@@ -142,6 +152,7 @@ impl Desktop {
     /// Return true only if the active screen or selection changed.
     pub fn navigate(&mut self, key: MenuKey) -> bool {
         match (self.screen, key) {
+            (Screen::Editor, _) => return false, // Only editor events may close the document.
             (Screen::Menu, MenuKey::Up) => {
                 self.choice = (self.choice + APPS.len() - 1) % APPS.len();
             }
@@ -243,8 +254,75 @@ impl Desktop {
         });
     }
 
+    /// Enter one owned document from the existing Terminal shell.
+    pub(crate) fn open_editor(&mut self, session: EditorSession) {
+        if self.screen != Screen::Terminal { return; }
+        self.editor = Some(ActiveEditor { session, error: None, confirming: false });
+        self.screen = Screen::Editor;
+        self.render_active_editor();
+    }
+
+    fn render_active_editor(&self) {
+        if let Some(editor) = &self.editor {
+            let status = if editor.confirming { Some("Discard changes? Y/N") } else { editor.error };
+            self.render_editor(&editor.session, status);
+        }
+    }
+
+    /// Return true only when the owned document was closed. The router then
+    /// restores the ordinary Terminal view, not the menu or a new Shell.
+    pub(crate) fn editor_input(&mut self, key: EditorKey, shell: &mut Shell) -> bool {
+        if self.screen != Screen::Editor { return false; }
+        let Some(editor) = &mut self.editor else { return false; };
+        let mut close = false;
+        let redraw = if editor.confirming {
+            match key {
+                EditorKey::Insert(b'y' | b'Y') => { close = true; true }
+                EditorKey::Insert(b'n' | b'N') | EditorKey::Escape => {
+                    editor.confirming = false;
+                    true
+                }
+                _ => false, // No edits, navigation or save while awaiting Y/N.
+            }
+        } else {
+            match key {
+                EditorKey::Escape => {
+                    if editor.session.buffer().is_dirty() { editor.confirming = true; }
+                    else { close = true; }
+                    true
+                }
+                EditorKey::Save => {
+                    editor.error = shell.save_editor(&mut editor.session).err().map(|error| error.message());
+                    true
+                }
+                EditorKey::Insert(byte) => {
+                    editor.error = editor.session.buffer_mut().insert(byte).err().map(|error| error.message());
+                    true
+                }
+                EditorKey::Move(direction) => editor.session.buffer_mut().move_cursor(direction),
+                EditorKey::Backspace => {
+                    let changed = editor.session.buffer_mut().backspace();
+                    if changed { editor.error = None; }
+                    changed
+                }
+                EditorKey::Delete => {
+                    let changed = editor.session.buffer_mut().delete();
+                    if changed { editor.error = None; }
+                    changed
+                }
+            }
+        };
+        if close {
+            self.editor = None; // Drop the unsaved draft, never write implicitly.
+            self.screen = Screen::Terminal;
+            return true;
+        }
+        if redraw { self.render_active_editor(); }
+        false
+    }
+
     /// Draw the Editor component using the same single VGA frame, panel and
-    /// palette as the existing applications. Input routing is added separately.
+    /// palette as the existing applications.
     pub(crate) fn render_editor(&self, session: &crate::editor::EditorSession, error: Option<&'static str>) {
         with_frame(|f| {
             let (face, cyan, shadow) = draw_base(f, &self.clock_text);

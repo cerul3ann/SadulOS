@@ -38,7 +38,7 @@
 | [OS-64 · Разбить текст на экранные строки](OS-64_EDITOR_NAVIGATION.md) | OS-63 | DONE | [138+138, QEMU 128/256](CHECKS.md#os-64) |
 | [OS-65 · Связать черновик с RAMFS](OS-65_EDITOR_SESSION.md) | OS-64 | DONE | [144+144, QEMU 128/256](CHECKS.md#os-65) |
 | [OS-66 · Нарисовать окно Editor](OS-66_EDITOR_WINDOW.md) | OS-65 | DONE | [149+149, QEMU 128/256](CHECKS.md#os-66) |
-| [OS-67 · Открывать редактор из Terminal](OS-67_EDIT_COMMAND.md) | OS-66 | TODO | — |
+| [OS-67 · Открывать редактор из Terminal](OS-67_EDIT_COMMAND.md) | OS-66 | DONE | [154+154, QEMU 128/256](CHECKS.md#os-67) |
 | [OS-68 · Проверить полный цикл редактирования](OS-68_EDITOR_REGRESSION.md) | OS-67 | TODO | — |
 | [OS-69 · Подготовить выпуск редактора](OS-69_EDITOR_RELEASE.md) | OS-68 | TODO | — |
 
