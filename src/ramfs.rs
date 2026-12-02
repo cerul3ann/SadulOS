@@ -626,4 +626,50 @@ mod tests {
         assert_eq!(editor_session_state(&old), state);
         assert_eq!(fs.read("new.txt"), Err(Error::NotFound));
     }
+
+    #[test_case]
+    fn editor_regression_full_table_save_copy_rename_delete_exact_512_with_edge_spaces() {
+        use crate::editor::EditorSession;
+        let mut fs = RamFs::new();
+        fs.touch("Original.txt").unwrap();
+        fs.write("original.txt", " seed ").unwrap();
+        let mut session = EditorSession::open(&fs,"ORIGINAL.TXT").unwrap();
+        for _ in 0..6 { assert!(session.buffer_mut().delete()); }
+        let mut expected = [b' '; CONTENT_LIMIT];
+        for i in 1..CONTENT_LIMIT-1 {
+            expected[i]=if i%11==0 {b' '} else {b'!' + (i%94) as u8};
+        }
+        for &byte in &expected { session.buffer_mut().insert(byte).unwrap(); }
+        for i in 0..15 {
+            let name = [b'a'+i as u8];
+            let name = core::str::from_utf8(&name).unwrap();
+            fs.touch(name).unwrap();
+            fs.write(name, "sentinel").unwrap();
+        }
+        let before = editor_catalogue(&fs);
+        for _ in 0..3 { session.save(&mut fs).unwrap(); }
+        assert_eq!(fs.files.len(),16);
+        assert_eq!(fs.files[0].name.as_str(),"Original.txt");
+        assert_eq!(&fs.files[0].data,&expected);
+        assert_eq!(fs.read("ORIGINAL.txt").unwrap().as_bytes(),&expected);
+        for (f,prior) in fs.files[1..].iter().zip(&before.2[1..]) {
+            assert_eq!((f.name.as_str(),&f.data,f.len),(prior.0.as_str(),&prior.1,prior.2));
+        }
+        let saved = editor_catalogue(&fs);
+        assert_eq!(fs.copy("Original.txt","Copy.txt"),Err(Error::Full));
+        assert_eq!(editor_catalogue(&fs),saved);
+        fs.delete("o").unwrap();
+        fs.copy("Original.txt","Copy.txt").unwrap();
+        fs.rename("COPY.TXT","Renamed.txt").unwrap();
+        fs.delete("original.txt").unwrap();
+        assert_eq!(fs.read("renamed.txt").unwrap().as_bytes(),&expected);
+        assert!(matches!(fs.read("Original.txt"),Err(Error::NotFound)));
+        assert!(matches!(fs.read("Copy.txt"),Err(Error::NotFound)));
+        let copied = EditorSession::open(&fs,"RENAMED.TXT").unwrap();
+        assert_eq!(copied.name(),"Renamed.txt");
+        assert_eq!(copied.buffer().bytes(),&expected);
+        assert!(!copied.buffer().is_dirty());
+        assert_eq!(fs.entries().last(),Some(("Renamed.txt",512)));
+        assert_eq!((fs.files.capacity(),fs.files.as_ptr()),(before.0,before.1));
+    }
 }

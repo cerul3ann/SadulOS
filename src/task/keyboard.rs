@@ -369,7 +369,7 @@ mod tests {
     // Exercise genuine Set1 make/break through the desktop decoder and the
     // same route used by the running desktop. External QEMU tests separately
     // send physical emulated PS/2 keys, rather than calling this helper.
-    fn edit_raw(decoder: &mut DesktopDecoder, desktop: &mut Desktop, shell: &mut Shell, code: u16) {
+    pub(super) fn edit_raw(decoder: &mut DesktopDecoder, desktop: &mut Desktop, shell: &mut Shell, code: u16) {
         let byte = code as u8;
         for data in [byte, byte | 0x80] {
             if code >> 8 == 0xe0 {
@@ -379,7 +379,7 @@ mod tests {
         }
     }
 
-    fn edit_text(decoder: &mut DesktopDecoder, desktop: &mut Desktop, shell: &mut Shell, text: &str) {
+    pub(super) fn edit_text(decoder: &mut DesktopDecoder, desktop: &mut Desktop, shell: &mut Shell, text: &str) {
         for byte in text.bytes() {
             let code = match byte {
                 _ if b"qwertyuiop".contains(&byte) => 0x10 + b"qwertyuiop".iter().position(|&b| b == byte).unwrap() as u16,
@@ -393,12 +393,12 @@ mod tests {
         }
     }
 
-    fn editor_vga() -> [u16; 2000] {
+    pub(super) fn editor_vga() -> [u16; 2000] {
         let _guard = crate::vga_buffer::WRITER.lock();
         core::array::from_fn(|i| unsafe { core::ptr::read_volatile((0xb8000 + 2 * i) as *const u16) })
     }
 
-    fn editor_text_at(x: usize, y: usize, text: &[u8]) {
+    pub(super) fn editor_text_at(x: usize, y: usize, text: &[u8]) {
         let words = editor_vga();
         for (i, &byte) in text.iter().enumerate() {
             assert_eq!(words[y * 80 + x + i] as u8, byte, "editor text at ({},{})", x+i, y);
@@ -1032,5 +1032,120 @@ mod budget_tests {
         }
         assert_eq!(stats::snapshot(),before);
         drop(tasks);
+    }
+}
+
+#[cfg(test)]
+mod editor_regression_tests {
+    use super::*;
+    use super::tests::{edit_raw, edit_text, editor_vga, editor_text_at};
+
+    #[test_case]
+    fn editor_regression_actual_owned_state_and_future_size_are_bounded() {
+        use core::mem::{size_of, size_of_val};
+        use crate::editor::{EditorBuffer, EditorSession};
+        let memory = MemoryStats { regions: 0, bytes: 0 };
+        // Construct the real Future without polling: no global queue
+        // initialization, extra executor task, or new production instrumentation.
+        let future = run_desktop(memory);
+        let clock_future = clock::run_clock();
+        let buffer_size = size_of::<EditorBuffer>();
+        let session_size = size_of::<EditorSession>();
+        let desktop_size = size_of::<Desktop>();
+        let shell_size = size_of::<Shell>();
+        let desktop_future_size = size_of_val(&future);
+        let clock_future_size = size_of_val(&clock_future);
+        assert_eq!(buffer_size, 1048);
+        assert!(session_size >= buffer_size && session_size <= buffer_size + 64);
+        assert!(desktop_size >= session_size && desktop_size <= session_size + 256);
+        assert!(shell_size <= 2048);
+        assert!(desktop_future_size >= desktop_size && desktop_future_size <= 8192);
+        assert!(clock_future_size > 0 && clock_future_size <= 1024);
+        // Inline actual measurements before the runner prints its own [ok].
+        crate::serial_print!("OS68_SIZE buffer={} session={} desktop={} shell={} desktop_future={} clock_future={} heap={}...\t",
+            buffer_size, session_size, desktop_size, shell_size, desktop_future_size, clock_future_size, crate::allocator::HEAP_SIZE);
+        drop(future);
+        drop(clock_future);
+    }
+
+    #[test_case]
+    fn editor_regression_twenty_set1_open_save_close_cycles_keep_one_file_and_palette() {
+        let memory = MemoryStats { regions: 0, bytes: 0 };
+        let mut desktop = Desktop::new(memory);
+        let mut shell = Shell::new(memory);
+        let mut decoder = DesktopDecoder::new(0);
+        edit_raw(&mut decoder, &mut desktop, &mut shell, 0x1c);
+        edit_text(&mut decoder, &mut desktop, &mut shell, "color 0a\n");
+        for cycle in 0..20 {
+            edit_text(&mut decoder, &mut desktop, &mut shell, "edit cycle.txt\n");
+            assert_eq!(desktop.screen(), Screen::Editor);
+            // Existing document starts at cursor0. Replace the exact previous
+            // three bytes, or do nothing on the initial empty NEW.
+            for _ in 0..3 { edit_raw(&mut decoder, &mut desktop, &mut shell, 0xe053); }
+            let text = alloc::format!("v{:02}",cycle);
+            edit_text(&mut decoder, &mut desktop, &mut shell, &text);
+            edit_raw(&mut decoder, &mut desktop, &mut shell, 0x3c);
+            edit_raw(&mut decoder, &mut desktop, &mut shell, 0x3c);
+            editor_text_at(8,17,b"SAVED");
+            if cycle % 2 == 0 {
+                edit_raw(&mut decoder, &mut desktop, &mut shell, 0x01);
+            } else {
+                edit_raw(&mut decoder, &mut desktop, &mut shell, 0x2d); // unsaved x
+                edit_raw(&mut decoder, &mut desktop, &mut shell, 0x01);
+                edit_text(&mut decoder, &mut desktop, &mut shell, "n");
+                edit_raw(&mut decoder, &mut desktop, &mut shell, 0x01);
+                edit_text(&mut decoder, &mut desktop, &mut shell, "y");
+            }
+            assert_eq!(desktop.screen(), Screen::Terminal);
+            let session = shell.open_editor("CYCLE.TXT").unwrap();
+            assert_eq!(session.name(), "cycle.txt");
+            assert_eq!(session.buffer().bytes(), text.as_bytes());
+            assert!(!session.is_new());
+            let frame = editor_vga();
+            let plain: alloc::vec::Vec<_> = frame.iter().map(|w| *w as u8).collect();
+            assert_eq!(plain.windows(4).filter(|s| *s == b"os> ").count(),1);
+            assert_eq!(frame[24*80+5]>>8,0x0a);
+            edit_text(&mut decoder, &mut desktop, &mut shell, "dir\n");
+            editor_text_at(0,22,b"cycle.txt  3 bytes");
+            editor_text_at(0,23,b"Files: 1  Bytes: 3");
+        }
+        edit_text(&mut decoder, &mut desktop, &mut shell, "history\n");
+        for y in 16..24 {
+            editor_text_at(0,y,if (y-16)%2==0 {b"edit cycle.txt"} else {b"dir"});
+        }
+    }
+
+    #[test_case]
+    fn editor_regression_set1_write_edit_copy_rename_delete_and_wrapped_type_exact_bytes() {
+        let memory = MemoryStats { regions: 0, bytes: 0 };
+        let mut desktop = Desktop::new(memory);
+        let mut shell = Shell::new(memory);
+        let mut decoder = DesktopDecoder::new(0);
+        edit_raw(&mut decoder, &mut desktop, &mut shell, 0x1c);
+        edit_text(&mut decoder, &mut desktop, &mut shell, "touch src\nwrite src seed\nedit src\n");
+        for _ in 0..4 { edit_raw(&mut decoder, &mut desktop, &mut shell, 0xe053); }
+        let mut payload = [b' ';130];
+        for i in 1..129 { payload[i] = if i%7==0 {b' '} else {b'a'+(i%26) as u8}; }
+        // Edge spaces must survive, even when crossing both 64-char visual
+        // editor rows and the 80-char terminal wrap.
+        edit_text(&mut decoder, &mut desktop, &mut shell, core::str::from_utf8(&payload).unwrap());
+        editor_text_at(62,17,b"130/512");
+        edit_raw(&mut decoder, &mut desktop, &mut shell, 0x3c);
+        edit_raw(&mut decoder, &mut desktop, &mut shell, 0x01);
+        edit_text(&mut decoder, &mut desktop, &mut shell, "copy src spare\nrename spare renamed\ndel src\ntype renamed\n");
+        let saved = shell.open_editor("RENAMED").unwrap();
+        assert_eq!(saved.name(),"renamed");
+        assert_eq!(saved.buffer().bytes(), &payload);
+        assert!(shell.open_editor("src").unwrap().is_new());
+        assert!(shell.open_editor("spare").unwrap().is_new());
+        let words = editor_vga();
+        for x in 0..80 {
+            assert_eq!(words[22*80+x] as u8, payload[x]);
+            assert_eq!(words[23*80+x] as u8, payload.get(80+x).copied().unwrap_or(b' '));
+        }
+        editor_text_at(0,24,b"os> ");
+        edit_text(&mut decoder, &mut desktop, &mut shell, "dir\n");
+        editor_text_at(0,22,b"renamed  130 bytes");
+        editor_text_at(0,23,b"Files: 1  Bytes: 130");
     }
 }
