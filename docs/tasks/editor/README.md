@@ -40,7 +40,7 @@
 | [OS-66 · Нарисовать окно Editor](OS-66_EDITOR_WINDOW.md) | OS-65 | DONE | [149+149, QEMU 128/256](CHECKS.md#os-66) |
 | [OS-67 · Открывать редактор из Terminal](OS-67_EDIT_COMMAND.md) | OS-66 | DONE | [154+154, QEMU 128/256](CHECKS.md#os-67) |
 | [OS-68 · Проверить полный цикл редактирования](OS-68_EDITOR_REGRESSION.md) | OS-67 | DONE | [158+158, QEMU 128/256](CHECKS.md#os-68) |
-| [OS-69 · Подготовить выпуск редактора](OS-69_EDITOR_RELEASE.md) | OS-68 | TODO | — |
+| [OS-69 · Подготовить выпуск редактора](OS-69_EDITOR_RELEASE.md) | OS-68 | DONE | [158+158, новый образ editor.bin, QEMU 128/256](CHECKS.md#os-69) |
 
 ## Порядок приёмки
 
@@ -52,11 +52,13 @@
 
 ## Запуск после выпуска
 
-После OS-69 из корня SadulOS на подготовленном ПК:
+Готовый локальный `demo/editor.bin` из qemu-power, 1035776 байт, SHA256 `8321F52D6D570478ACE0AE12E7EBB8378E7637FEEDCAEFEB9AD1BDE08FA916FC`, исходники OS-68 `89573752e5002a80024d8a12a180b80ec28fca05`. Открыть новый PowerShell на подготовленном ПК, Cargo не нужен:
 
 ~~~powershell
+Set-Location -LiteralPath 'C:\Users\Sadul\Desktop\my osss\SadulOS'
 . .\env.ps1
+Get-FileHash -LiteralPath '.\demo\editor.bin' -Algorithm SHA256
 qemu-system-x86_64 -machine pc -accel tcg -m 128M -drive "format=raw,file=demo/editor.bin" -snapshot -nic none
 ~~~
 
-Для второго запуска заменить 128M на 256M. Образы остаются локальными.
+Для второго запуска заменить только 128M на 256M. Образы остаются локальными, семь прежних не перезаписаны; исторический runtime.bin не содержит FIX-IRQ1. [Запуск из исходников и управление](../../../README.md#сборка-и-запуск-редактора-из-исходников) · [Протокол выпуска](CHECKS.md#os-69).
