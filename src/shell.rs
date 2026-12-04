@@ -196,6 +196,11 @@ impl Shell {
         session.save(&mut self.files)
     }
 
+    /// Snapshot only the metadata of the same RAMFS used by terminal commands.
+    pub(crate) fn file_list(&self) -> crate::file_manager::FileList {
+        crate::file_manager::FileList::from_ramfs(&self.files)
+    }
+
     /// Discard an unfinished line without touching submitted command history.
     pub(crate) fn cancel_input(&mut self) {
         self.line.clear();
@@ -1420,5 +1425,91 @@ mod tests {
         assert_eq!(shell.cursor, 0);
         assert_eq!(shell.history.iter().filter(|s| *s == "edit NoTe.TXT").count(), 1);
         assert!(shell.files.entries().next().is_none());
+    }
+
+    #[test_case]
+    fn file_list_empty_single_exact_name_length_selection_and_owned_snapshot() {
+        let mut shell = Shell::new(TEST_MEMORY);
+        let empty = shell.file_list();
+        assert_eq!((empty.len(), empty.total_bytes(), empty.selected()), (0, 0, None));
+        assert!(empty.iter().next().is_none());
+        assert!(empty.get(0).is_none());
+        assert!(empty.get(usize::MAX).is_none());
+        let name = "ABCDEFGHIJKLMNOPQRSTUVwx";
+        assert_eq!(name.len(), 24);
+        assert_text_rows(&mut shell, &alloc::format!("touch {name}"), &["Created"]);
+        let single = shell.file_list();
+        assert_eq!((single.len(), single.total_bytes(), single.selected()), (1, 0, Some(0)));
+        assert_eq!(single.get(0).map(|e| (e.name(), e.bytes())), Some((name, 0)));
+        assert!(single.get(1).is_none());
+        assert_eq!(single.iter().count(), 1);
+        assert_text_rows(&mut shell, "dir", &["ABCDEFGHIJKLMNOPQRSTUVwx  0 bytes", "Files: 1  Bytes: 0"]);
+        assert_text_rows(&mut shell, &alloc::format!("del {name}"), &["Deleted"]);
+        let again = shell.file_list();
+        assert_eq!((again.len(), again.total_bytes(), again.selected()), (0, 0, None));
+        assert!(again.iter().next().is_none());
+        drop(shell);
+        assert_eq!(single.get(0).map(|e| (e.name(), e.bytes())), Some((name, 0)));
+        assert_eq!(empty.len(), 0);
+    }
+
+    #[test_case]
+    fn file_list_full_sixteen_exact_order_bytes_and_seventeenth_rejected() {
+        let mut shell = Shell::new(TEST_MEMORY);
+        let names = ["Z", "a", "Note.TXT", "File-4", "FILE_5", "6", "B", "X", "c",
+                     "K", "M", "D", "Q", "W", "E", "ABCDEFGHIJKLMNOPQRSTUVwx"];
+        for (i, name) in names.iter().enumerate() {
+            assert_text_rows(&mut shell, &alloc::format!("touch {name}"), &["Created"]);
+            let mut session = shell.open_editor(name).unwrap();
+            for _ in 0..512 { session.buffer_mut().insert(b'A' + i as u8).unwrap(); }
+            shell.save_editor(&mut session).unwrap();
+        }
+        let full = shell.file_list();
+        assert_eq!((full.len(), full.total_bytes(), full.selected()), (16, 8192, Some(0)));
+        assert_eq!(full.iter().map(|e| (e.name(), e.bytes())).collect::<alloc::vec::Vec<_>>(),
+                   names.iter().copied().map(|name| (name, 512)).collect::<alloc::vec::Vec<_>>());
+        for (i, name) in names.iter().enumerate() {
+            assert_eq!(full.get(i).map(|e| (e.name(), e.bytes())), Some((*name, 512)));
+        }
+        assert!(full.get(16).is_none());
+        assert_text_rows(&mut shell, "touch overflow", &["Directory full"]);
+        assert_eq!(shell.file_list().iter().map(|e| (e.name(), e.bytes())).collect::<alloc::vec::Vec<_>>(),
+                   full.iter().map(|e| (e.name(), e.bytes())).collect::<alloc::vec::Vec<_>>());
+        assert_eq!(shell.file_list().total_bytes(), 8192);
+        // File contents are not part of this metadata snapshot.
+        let size = core::mem::size_of_val(&full);
+        assert!(size <= 1024);
+        crate::serial_print!("OS70_LIST_SIZE {} bytes\t", size);
+    }
+
+    #[test_case]
+    fn file_list_refresh_reuses_actual_shell_catalogue_after_commands_and_editor() {
+        let mut shell = Shell::new(TEST_MEMORY);
+        assert_text_rows(&mut shell, "touch Zed.TXT", &["Created"]);
+        assert_text_rows(&mut shell, "write zed.txt abc", &["Written"]);
+        assert_text_rows(&mut shell, "touch Alpha", &["Created"]);
+        let before = shell.file_list();
+        assert_eq!(before.iter().map(|e| (e.name(), e.bytes())).collect::<alloc::vec::Vec<_>>(),
+                   [("Zed.TXT", 3), ("Alpha", 0)]);
+        assert_text_rows(&mut shell, "copy ZED.TXT Copy", &["Copied"]);
+        assert_text_rows(&mut shell, "rename Alpha Beta", &["Renamed"]);
+        let mut session = shell.open_editor("beta").unwrap();
+        session.buffer_mut().insert(b'!').unwrap();
+        assert_eq!(shell.file_list().get(1).unwrap().bytes(), 0);
+        shell.save_editor(&mut session).unwrap();
+        assert_text_rows(&mut shell, "del zed.txt", &["Deleted"]);
+        assert_text_rows(&mut shell, "write Copy longer", &["Written"]);
+        assert_text_rows(&mut shell, "dir", &["Beta  1 bytes", "Copy  6 bytes", "Files: 2  Bytes: 7"]);
+        assert_text_rows(&mut shell, "type beta", &["!"]);
+        assert_text_rows(&mut shell, "type copy", &["longer"]);
+        let after = shell.file_list();
+        assert_eq!((after.len(), after.total_bytes(), after.selected()), (2, 7, Some(0)));
+        assert_eq!(after.iter().map(|e| (e.name(), e.bytes())).collect::<alloc::vec::Vec<_>>(),
+                   [("Beta", 1), ("Copy", 6)]);
+        assert!(after.get(2).is_none());
+        drop(shell);
+        assert_eq!(before.iter().map(|e| (e.name(), e.bytes())).collect::<alloc::vec::Vec<_>>(),
+                   [("Zed.TXT", 3), ("Alpha", 0)]);
+        assert_eq!(before.total_bytes(), 3);
     }
 }

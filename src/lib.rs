@@ -14,6 +14,7 @@ pub(crate) mod cpu;
 
 pub mod desktop;
 pub mod editor;
+pub(crate) mod file_manager;
 
 pub mod gdt;
 pub mod interrupts;

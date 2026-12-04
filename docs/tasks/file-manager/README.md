@@ -46,7 +46,7 @@
 
 | Карточка | Зависит от | Статус | Результат |
 |---|---|---|---|
-| [OS-70 · Подключить каталог RAMFS](OS-70_FILE_LIST.md) | OS-69 | TODO | — |
+| [OS-70 · Подключить каталог RAMFS](OS-70_FILE_LIST.md) | OS-69 | DONE | [Протокол](CHECKS.md#os-70) |
 | [OS-71 · Добавить File Manager в меню](OS-71_FILE_MANAGER.md) | OS-70 | TODO | — |
 | [OS-72 · Открывать выбранный файл в редакторе](OS-72_FILE_EDITOR.md) | OS-71 | TODO | — |
 | [OS-73 · Создавать файл по F2](OS-73_FILE_CREATE.md) | OS-72 | TODO | — |
