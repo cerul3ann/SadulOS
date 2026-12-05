@@ -1,6 +1,7 @@
 //! Desktop navigation and its VGA menu. Input decoding stays outside this module.
 use crate::calculator::Calculator;
 use crate::editor::{EditorKey, EditorSession};
+use crate::file_manager::{FileList, SelectionKey};
 use crate::shell::Shell;
 use crate::stats::MemoryStats;
 use crate::vga_buffer::{with_frame, Color, ColorCode, Frame};
@@ -12,6 +13,7 @@ pub enum Screen {
     Calculator,
     SystemInfo,
     TaskManager,
+    FileManager,
     Editor,
 }
 
@@ -23,17 +25,26 @@ pub enum MenuKey {
     Escape,
 }
 
-const APPS: [(Screen, &str); 4] = [
+const APPS: [(Screen, &str); 5] = [
     (Screen::Terminal, "Terminal"),
     (Screen::Calculator, "Calculator"),
     (Screen::SystemInfo, "System Info"),
     (Screen::TaskManager, "Task Manager"),
+    (Screen::FileManager, "File Manager"),
 ];
 
 struct ActiveEditor {
     session: EditorSession,
     error: Option<&'static str>,
     confirming: bool,
+}
+
+// These windows are mutually exclusive. Share their owned storage rather
+// than retaining an inactive catalogue alongside the Editor draft.
+enum ActiveWindow {
+    None,
+    Editor(ActiveEditor),
+    Files(FileList),
 }
 
 pub struct Desktop {
@@ -43,7 +54,7 @@ pub struct Desktop {
     memory: MemoryStats,
     sample_ticks: u64,
     clock_text: [u8; 8],
-    editor: Option<ActiveEditor>,
+    active: ActiveWindow,
 }
 
 fn draw_clock(f: &mut Frame<'_>, text: &[u8; 8]) {
@@ -121,7 +132,7 @@ fn draw_task_rows(f: &mut Frame<'_>, snapshot: &crate::task::stats::TaskSnapshot
 
 impl Desktop {
     pub fn new(memory: MemoryStats) -> Self {
-        Self { screen: Screen::Menu, choice: 0, calculator: Calculator::new(), memory, sample_ticks: 0, clock_text: *b"--:--:--", editor: None }
+        Self { screen: Screen::Menu, choice: 0, calculator: Calculator::new(), memory, sample_ticks: 0, clock_text: *b"--:--:--", active: ActiveWindow::None }
     }
 
     /// The desktop is the only owner of the display. Terminal has no header:
@@ -164,6 +175,10 @@ impl Desktop {
             (Screen::Menu, MenuKey::Escape) => return false,
             (Screen::Calculator, MenuKey::Escape) => {
                 self.calculator = Calculator::new();
+                self.screen = Screen::Menu;
+            }
+            (Screen::FileManager, MenuKey::Escape) => {
+                self.active = ActiveWindow::None;
                 self.screen = Screen::Menu;
             }
             (_, MenuKey::Escape) => self.screen = Screen::Menu,
@@ -254,16 +269,40 @@ impl Desktop {
         });
     }
 
+    /// The router supplies a fresh, owned snapshot from the same Shell.
+    pub(crate) fn open_file_manager(&mut self, list: FileList) {
+        if self.screen != Screen::FileManager { return; }
+        self.active = ActiveWindow::Files(list);
+        self.render_file_manager();
+    }
+
+    pub(crate) fn render_file_manager(&self) {
+        if self.screen != Screen::FileManager { return; }
+        let ActiveWindow::Files(list) = &self.active else { return; };
+        with_frame(|f| {
+            let (face, cyan, shadow) = draw_base(f, &self.clock_text);
+            crate::file_manager::view::draw_file_manager(f, list, face, cyan, shadow);
+        });
+    }
+
+    pub(crate) fn file_manager_input(&mut self, key: SelectionKey) -> bool {
+        if self.screen != Screen::FileManager { return false; }
+        let ActiveWindow::Files(list) = &mut self.active else { return false; };
+        let changed = list.navigate(key);
+        if changed { self.render_file_manager(); }
+        changed
+    }
+
     /// Enter one owned document from the existing Terminal shell.
     pub(crate) fn open_editor(&mut self, session: EditorSession) {
         if self.screen != Screen::Terminal { return; }
-        self.editor = Some(ActiveEditor { session, error: None, confirming: false });
+        self.active = ActiveWindow::Editor(ActiveEditor { session, error: None, confirming: false });
         self.screen = Screen::Editor;
         self.render_active_editor();
     }
 
     fn render_active_editor(&self) {
-        if let Some(editor) = &self.editor {
+        if let ActiveWindow::Editor(editor) = &self.active {
             let status = if editor.confirming { Some("Discard changes? Y/N") } else { editor.error };
             self.render_editor(&editor.session, status);
         }
@@ -273,7 +312,7 @@ impl Desktop {
     /// restores the ordinary Terminal view, not the menu or a new Shell.
     pub(crate) fn editor_input(&mut self, key: EditorKey, shell: &mut Shell) -> bool {
         if self.screen != Screen::Editor { return false; }
-        let Some(editor) = &mut self.editor else { return false; };
+        let ActiveWindow::Editor(editor) = &mut self.active else { return false; };
         let mut close = false;
         let redraw = if editor.confirming {
             match key {
@@ -313,7 +352,7 @@ impl Desktop {
             }
         };
         if close {
-            self.editor = None; // Drop the unsaved draft, never write implicitly.
+            self.active = ActiveWindow::None; // Drop the unsaved draft, never write implicitly.
             self.screen = Screen::Terminal;
             return true;
         }
@@ -365,13 +404,17 @@ mod tests {
         assert_eq!(d.selected(), Screen::Terminal);
         assert!(!d.navigate(MenuKey::Escape));
         assert!(d.navigate(MenuKey::Up));
+        assert_eq!(d.selected(), Screen::FileManager);
+        assert!(d.navigate(MenuKey::Up));
         assert_eq!(d.selected(), Screen::TaskManager);
         assert!(d.navigate(MenuKey::Up));
         assert_eq!(d.selected(), Screen::SystemInfo);
         assert!(d.navigate(MenuKey::Down));
         assert_eq!(d.selected(), Screen::TaskManager);
         assert!(d.navigate(MenuKey::Down));
-        for app in [Screen::Terminal, Screen::Calculator, Screen::SystemInfo, Screen::TaskManager].iter() {
+        assert_eq!(d.selected(), Screen::FileManager);
+        assert!(d.navigate(MenuKey::Down));
+        for app in [Screen::Terminal, Screen::Calculator, Screen::SystemInfo, Screen::TaskManager, Screen::FileManager].iter() {
             assert_eq!(d.selected(), *app);
             assert!(d.navigate(MenuKey::Enter));
             assert_eq!(d.screen(), *app);
@@ -464,6 +507,7 @@ mod tests {
         assert!(!d.refresh_info('R'));
         d.navigate(MenuKey::Up);
         d.navigate(MenuKey::Up);
+        d.navigate(MenuKey::Up);
         let before = crate::interrupts::ticks();
         d.navigate(MenuKey::Enter);
         assert!(d.sample_ticks >= before && d.sample_ticks <= crate::interrupts::ticks());
@@ -495,6 +539,7 @@ mod tests {
             });
         }
         let mut d = Desktop::new(MemoryStats { regions: usize::MAX, bytes: u64::MAX });
+        d.navigate(MenuKey::Up);
         d.navigate(MenuKey::Up);
         d.navigate(MenuKey::Up);
         d.navigate(MenuKey::Enter);
@@ -541,10 +586,10 @@ mod tests {
     }
 
     #[test_case]
-    // Historical test name retained; now includes the fourth choice as well.
+    // Historical test name retained; now includes all five choices.
     fn menu_draws_all_three_choices_in_guest_vga() {
         let mut d = Desktop::new(MemoryStats { regions: 0, bytes: 0 });
-        for selected in 0..4 {
+        for selected in 0..5 {
             x86_64::instructions::interrupts::without_interrupts(|| {
                 d.render_menu();
                 // The test runner is sequential. Exclude a writer while reading
@@ -579,8 +624,8 @@ mod tests {
                             row[57] = b'|';
                         }
                     }
-                    if (11..=14).contains(&y) {
-                        let labels: [&[u8]; 4] = [b"Terminal", b"Calculator", b"System Info", b"Task Manager"];
+                    if (11..=15).contains(&y) {
+                        let labels: [&[u8]; 5] = [b"Terminal", b"Calculator", b"System Info", b"Task Manager", b"File Manager"];
                         overlay(&mut row, 29, labels[y - 11]);
                         if y == 11 + selected {
                             row[26] = b'>';
@@ -661,7 +706,7 @@ mod tests {
         assert!(executor.spawn(Task::named("two", core::future::pending())));
         let initial = stats::snapshot();
         let mut d = Desktop::new(MemoryStats { regions: 0, bytes: 0 });
-        let apps = [Screen::Terminal, Screen::Calculator, Screen::SystemInfo, Screen::TaskManager];
+        let apps = [Screen::Terminal, Screen::Calculator, Screen::SystemInfo, Screen::TaskManager, Screen::FileManager];
         for app in apps {
             assert_eq!(d.selected(), app);
             assert!(d.navigate(MenuKey::Down));
@@ -672,6 +717,7 @@ mod tests {
             assert_eq!(d.selected(), *app);
         }
         assert_eq!(d.selected(), Screen::Terminal);
+        d.navigate(MenuKey::Up);
         d.navigate(MenuKey::Up);
         for _ in 0..20 {
             assert_eq!(d.selected(), Screen::TaskManager);
@@ -707,6 +753,7 @@ mod tests {
         let snapshot = stats::snapshot();
         assert_eq!(snapshot.len(), 12);
         let mut d = Desktop::new(MemoryStats { regions: 0, bytes: 0 });
+        d.navigate(MenuKey::Up);
         d.navigate(MenuKey::Up);
         d.navigate(MenuKey::Enter);
         assert_eq!(d.screen(), Screen::TaskManager);
@@ -953,5 +1000,118 @@ mod tests {
         assert!(session.is_new() && session.buffer().is_dirty());
         assert!(files.entries().next().is_none());
         assert_eq!(desktop.screen(), Screen::Menu);
+    }
+
+    fn assert_file_manager_frame(clock: &[u8; 8], entries: &[(&str, usize)], selected: Option<usize>) {
+        let words = vga_words();
+        let total: usize = entries.iter().map(|(_, size)| size).sum();
+        for y in 0..25 {
+            let mut row = [b' '; 80];
+            let mut attrs = [0x17; 80];
+            if y == 0 {
+                attrs.fill(0x70);
+                overlay(&mut row, 1, b"SadulOS");
+                overlay(&mut row, 56, clock);
+                overlay(&mut row, 70, b"VGA 80x25");
+            } else if y == 24 {
+                attrs.fill(0x30);
+                overlay(&mut row, 1, b"Up/Down  Select    Home/End  First/Last    Esc  Menu");
+            }
+            if (2..=23).contains(&y) { attrs[71] = 0x00; }
+            if y == 23 { attrs[10..72].fill(0x00); }
+            if (1..=22).contains(&y) {
+                attrs[9..71].fill(0x70);
+                if y == 1 || y == 22 {
+                    row[9] = b'+';
+                    row[70] = b'+';
+                    row[10..70].fill(b'-');
+                    if y == 1 { overlay(&mut row, 33, b" File Manager "); }
+                } else {
+                    row[9] = b'|';
+                    row[70] = b'|';
+                }
+            }
+            if y == 2 {
+                overlay(&mut row, 14, b"Name");
+                overlay(&mut row, 63, b"Bytes");
+            }
+            if (3..=18).contains(&y) {
+                let i = y - 3;
+                if let Some((name, size)) = entries.get(i) {
+                    if selected == Some(i) {
+                        row[11] = b'>';
+                        attrs[11..69].fill(0x30);
+                    }
+                    overlay(&mut row, 14, name.as_bytes());
+                    let count = alloc::format!("{:>4}", size);
+                    overlay(&mut row, 64, count.as_bytes());
+                } else if y == 3 && entries.is_empty() {
+                    overlay(&mut row, 14, b"No files");
+                }
+            }
+            if y == 19 {
+                overlay(&mut row, 13, alloc::format!("Files {}/16", entries.len()).as_bytes());
+                overlay(&mut row, 51, alloc::format!("Bytes {}/8192", total).as_bytes());
+            }
+            for x in 0..80 {
+                assert_eq!(words[y * 80 + x], u16::from_le_bytes([row[x], attrs[x]]),
+                           "file manager cell ({},{})", x, y);
+            }
+        }
+    }
+
+    #[test_case]
+    fn file_manager_window_draws_full_sixteen_and_clears_after_shrink_and_clock() {
+        use crate::file_manager::{FileList, SelectionKey};
+        use crate::ramfs::RamFs;
+        let mut files = RamFs::new();
+        let names = ["Z", "a", "Note.TXT", "File-4", "FILE_5", "6", "B", "X", "c",
+                     "K", "M", "D", "Q", "W", "E", "ABCDEFGHIJKLMNOPQRSTUVwx"];
+        let full = [b'X'; 512];
+        for name in names {
+            files.touch(name).unwrap();
+            files.write(name, core::str::from_utf8(&full).unwrap()).unwrap();
+        }
+        let rows: [(&str, usize); 16] = core::array::from_fn(|i| (names[i], 512));
+        let mut d = Desktop::new(MemoryStats { regions: 0, bytes: 0 });
+        d.update_clock(*b"12:34:56");
+        d.navigate(MenuKey::Up);
+        assert_eq!(d.selected(), Screen::FileManager);
+        d.navigate(MenuKey::Enter);
+        d.open_file_manager(FileList::from_ramfs(&files));
+        assert_file_manager_frame(b"12:34:56", &rows, Some(0));
+        assert!(!d.file_manager_input(SelectionKey::Up));
+        assert!(d.file_manager_input(SelectionKey::Down));
+        assert_file_manager_frame(b"12:34:56", &rows, Some(1));
+        assert!(d.file_manager_input(SelectionKey::End));
+        assert!(!d.file_manager_input(SelectionKey::Down));
+        assert_file_manager_frame(b"12:34:56", &rows, Some(15));
+        assert_clock_patch(&mut d, *b"12:34:56", *b"23:45:07");
+        assert_file_manager_frame(b"23:45:07", &rows, Some(15));
+        assert!(d.file_manager_input(SelectionKey::Home));
+        assert_file_manager_frame(b"23:45:07", &rows, Some(0));
+        assert!(d.navigate(MenuKey::Escape));
+        d.render_menu();
+        assert_eq!(d.selected(), Screen::FileManager);
+        let menu = vga_words();
+        d.render_file_manager();
+        assert!(!d.file_manager_input(SelectionKey::End));
+        assert_eq!(vga_words(), menu);
+
+        for name in &names[..15] { files.delete(name).unwrap(); }
+        files.write(names[15], "").unwrap();
+        d.navigate(MenuKey::Enter);
+        d.open_file_manager(FileList::from_ramfs(&files));
+        assert_file_manager_frame(b"23:45:07", &[(names[15], 0)], Some(0));
+        assert!(!d.file_manager_input(SelectionKey::End));
+        d.navigate(MenuKey::Escape);
+        files.delete(names[15]).unwrap();
+        d.navigate(MenuKey::Enter);
+        d.open_file_manager(FileList::from_ramfs(&files));
+        assert_file_manager_frame(b"23:45:07", &[], None);
+        for key in [SelectionKey::Up, SelectionKey::Down, SelectionKey::Home, SelectionKey::End] {
+            assert!(!d.file_manager_input(key));
+        }
+        assert_file_manager_frame(b"23:45:07", &[], None);
     }
 }

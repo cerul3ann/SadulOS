@@ -220,6 +220,7 @@ fn route(key: DecodedKey, desktop: &mut Desktop, shell: &mut Shell) {
                 Screen::Calculator => desktop.render_calculator(),
                 Screen::SystemInfo => desktop.render_system_info(),
                 Screen::TaskManager => desktop.render_task_manager(),
+                Screen::FileManager => desktop.open_file_manager(shell.file_list()),
                 Screen::Terminal => render_terminal(shell),
                 Screen::Editor => {} // Not a menu entry.
             }
@@ -266,6 +267,17 @@ fn route(key: DecodedKey, desktop: &mut Desktop, shell: &mut Shell) {
             if matches!(key, Unicode('r' | 'R')) {
                 desktop.refresh_task_manager();
             }
+        }
+        Screen::FileManager => {
+            use crate::file_manager::SelectionKey;
+            let action = match key {
+                RawKey(KeyCode::ArrowUp) => SelectionKey::Up,
+                RawKey(KeyCode::ArrowDown) => SelectionKey::Down,
+                RawKey(KeyCode::Home) => SelectionKey::Home,
+                RawKey(KeyCode::End) => SelectionKey::End,
+                _ => return, // File operations are connected by later cards.
+            };
+            desktop.file_manager_input(action);
         }
         Screen::Editor => {} // Handled above, including both Escape encodings.
     }
@@ -403,6 +415,62 @@ mod tests {
         for (i, &byte) in text.iter().enumerate() {
             assert_eq!(words[y * 80 + x + i] as u8, byte, "editor text at ({},{})", x+i, y);
         }
+    }
+
+
+    #[test_case]
+    fn set1_file_manager_entry_navigation_inert_operations_and_fresh_shell_catalogue() {
+        let memory = MemoryStats { regions: 0, bytes: 0 };
+        let mut d = Desktop::new(memory);
+        let mut shell = Shell::new(memory);
+        let mut decoder = DesktopDecoder::new(0);
+        edit_raw(&mut decoder, &mut d, &mut shell, 0x1c);
+        edit_text(&mut decoder, &mut d, &mut shell, "touch zed.txt\nwrite zed.txt abc\ntouch alpha\n");
+        assert_eq!(d.screen(), Screen::Terminal);
+        edit_raw(&mut decoder, &mut d, &mut shell, 0x01);
+        edit_raw(&mut decoder, &mut d, &mut shell, 0xe048);
+        assert_eq!(d.selected(), Screen::FileManager);
+        edit_raw(&mut decoder, &mut d, &mut shell, 0x1c);
+        assert_eq!(d.screen(), Screen::FileManager);
+        editor_text_at(33, 1, b" File Manager ");
+        editor_text_at(11, 3, b">");
+        editor_text_at(14, 3, b"zed.txt");
+        editor_text_at(64, 3, b"   3");
+        editor_text_at(14, 4, b"alpha");
+        editor_text_at(13, 19, b"Files 2/16");
+        editor_text_at(51, 19, b"Bytes 3/8192");
+        edit_raw(&mut decoder, &mut d, &mut shell, 0xe050);
+        editor_text_at(11, 4, b">");
+        let selected = editor_vga();
+        for scancode in [0xe050, 0xe04f, 0x1c, 0x3c, 0x3f, 0x40, 0x42, 0x2d] {
+            edit_raw(&mut decoder, &mut d, &mut shell, scancode);
+            assert_eq!(d.screen(), Screen::FileManager);
+            assert_eq!(editor_vga(), selected);
+        }
+        assert_eq!(shell.file_list().iter().map(|e| (e.name(), e.bytes())).collect::<alloc::vec::Vec<_>>(),
+                   [("zed.txt", 3), ("alpha", 0)]);
+        edit_raw(&mut decoder, &mut d, &mut shell, 0xe047);
+        editor_text_at(11, 3, b">");
+        edit_raw(&mut decoder, &mut d, &mut shell, 0xe04f);
+        editor_text_at(11, 4, b">");
+        edit_raw(&mut decoder, &mut d, &mut shell, 0xe048);
+        editor_text_at(11, 3, b">");
+        edit_raw(&mut decoder, &mut d, &mut shell, 0x01);
+        assert_eq!(d.screen(), Screen::Menu);
+        assert_eq!(d.selected(), Screen::FileManager);
+        edit_raw(&mut decoder, &mut d, &mut shell, 0xe050);
+        edit_raw(&mut decoder, &mut d, &mut shell, 0x1c);
+        edit_text(&mut decoder, &mut d, &mut shell, "del zed.txt\nwrite alpha longer\ntouch beta\n");
+        edit_raw(&mut decoder, &mut d, &mut shell, 0x01);
+        edit_raw(&mut decoder, &mut d, &mut shell, 0xe048);
+        edit_raw(&mut decoder, &mut d, &mut shell, 0x1c);
+        assert_eq!(d.screen(), Screen::FileManager);
+        editor_text_at(11, 3, b">");
+        editor_text_at(14, 3, b"alpha  ");
+        editor_text_at(64, 3, b"   6");
+        editor_text_at(14, 4, b"beta ");
+        editor_text_at(51, 19, b"Bytes 6/8192");
+        assert_eq!(shell.file_list().total_bytes(), 6);
     }
 
     #[test_case]
@@ -981,6 +1049,7 @@ mod budget_tests {
         let mut shell=Shell::new(memory);
         let mut tasks=Executor::new();
         assert!(tasks.spawn(Task::named("first",core::future::pending())));
+        route(RawKey(KeyCode::ArrowUp),&mut desktop,&mut shell);
         route(RawKey(KeyCode::ArrowUp),&mut desktop,&mut shell);
         route(Unicode('\n'),&mut desktop,&mut shell);
         assert_eq!(desktop.screen(), Screen::TaskManager);

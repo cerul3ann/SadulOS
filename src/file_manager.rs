@@ -1,5 +1,6 @@
 //! Bounded, owned catalogue metadata for the desktop's file list.
 use crate::ramfs::{Name, RamFs};
+pub(crate) mod view;
 
 const FILE_LIMIT: usize = 16;
 
@@ -13,6 +14,9 @@ impl Entry {
     pub(crate) fn name(&self) -> &str { self.name.as_str() }
     pub(crate) fn bytes(&self) -> usize { usize::from(self.bytes) }
 }
+
+#[derive(Clone, Copy)]
+pub(crate) enum SelectionKey { Up, Down, Home, End }
 
 pub(crate) struct FileList {
     entries: [Option<Entry>; FILE_LIMIT],
@@ -47,6 +51,19 @@ impl FileList {
     pub(crate) fn len(&self) -> usize { self.len }
     pub(crate) fn total_bytes(&self) -> usize { self.total_bytes }
     pub(crate) fn selected(&self) -> Option<usize> { self.selected }
+
+    /// Move within the occupied prefix, without wrapping at either edge.
+    pub(crate) fn navigate(&mut self, key: SelectionKey) -> bool {
+        let Some(old) = self.selected else { return false; };
+        let next = match key {
+            SelectionKey::Up => old.saturating_sub(1),
+            SelectionKey::Down => (old + 1).min(self.len - 1),
+            SelectionKey::Home => 0,
+            SelectionKey::End => self.len - 1,
+        };
+        self.selected = Some(next);
+        next != old
+    }
 
     pub(crate) fn get(&self, index: usize) -> Option<&Entry> {
         self.entries.get(index).and_then(Option::as_ref)
