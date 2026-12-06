@@ -184,6 +184,17 @@ impl EditorSession {
             Err(FileError::NotFound) => (requested, &b""[..], true),
             Err(error) => return Err(error),
         };
+        Self::load(name, text, is_new)
+    }
+
+    /// The file list opens only an already existing file; a stale selection
+    /// cannot produce a NEW session.
+    pub(crate) fn open_existing(files: &RamFs, requested: Name) -> Result<Self, FileError> {
+        let (name, text) = files.editor_source(&requested)?;
+        Self::load(name, text, false)
+    }
+
+    fn load(name: Name, text: &[u8], is_new: bool) -> Result<Self, FileError> {
         let buffer = EditorBuffer::load(text).map_err(|error| match error {
             BufferError::Full => FileError::TooLarge,
             _ => FileError::InvalidText,
@@ -194,6 +205,8 @@ impl EditorSession {
     pub(crate) fn name(&self) -> &str {
         self.name.as_str()
     }
+
+    pub(crate) fn owned_name(&self) -> Name { self.name }
 
     pub(crate) fn is_new(&self) -> bool {
         self.is_new

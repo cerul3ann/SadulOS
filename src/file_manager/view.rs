@@ -3,7 +3,7 @@ use super::FileList;
 use crate::desktop::field;
 use crate::vga_buffer::{ColorCode, Frame};
 
-pub(crate) fn draw_file_manager(f: &mut Frame<'_>, list: &FileList, face: ColorCode, cyan: ColorCode, shadow: ColorCode) {
+pub(crate) fn draw_file_manager(f: &mut Frame<'_>, list: &FileList, error: Option<&'static str>, face: ColorCode, cyan: ColorCode, shadow: ColorCode) {
     // All sixteen entries fit without scrolling. Rows 20 and 21 remain
     // reserved for the later file-operation dialogs.
     f.window(9, 1, 62, 22, face, shadow);
@@ -23,6 +23,7 @@ pub(crate) fn draw_file_manager(f: &mut Frame<'_>, list: &FileList, face: ColorC
     if list.len() == 0 { f.text(14, 3, "No files", face); }
     field(f, 13, 19, face, format_args!("Files {}/16", list.len()));
     field(f, 51, 19, face, format_args!("Bytes {}/8192", list.total_bytes()));
+    if let Some(message) = error { f.text(14, 20, message, face); }
     // Advertise only implemented actions; future cards add the operation keys.
-    f.text(1, 24, "Up/Down  Select    Home/End  First/Last    Esc  Menu", cyan);
+    f.text(1, 24, "Up/Down  Select    Home/End  First/Last    Enter  Open    Esc  Menu", cyan);
 }

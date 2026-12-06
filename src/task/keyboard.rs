@@ -195,7 +195,7 @@ fn route(key: DecodedKey, desktop: &mut Desktop, shell: &mut Shell) {
     // Editor owns Escape before the generic desktop-menu branch.
     if desktop.screen() == Screen::Editor {
         if let Some(key) = editor_key(key) {
-            if desktop.editor_input(key, shell) {
+            if desktop.editor_input(key, shell) && desktop.screen() == Screen::Terminal {
                 shell.cancel_input();
                 render_terminal(shell);
             }
@@ -275,7 +275,11 @@ fn route(key: DecodedKey, desktop: &mut Desktop, shell: &mut Shell) {
                 RawKey(KeyCode::ArrowDown) => SelectionKey::Down,
                 RawKey(KeyCode::Home) => SelectionKey::Home,
                 RawKey(KeyCode::End) => SelectionKey::End,
-                _ => return, // File operations are connected by later cards.
+                Unicode('\n' | '\r') => {
+                    desktop.file_manager_open_selected(shell);
+                    return;
+                }
+                _ => return, // Other file operations are connected by later cards.
             };
             desktop.file_manager_input(action);
         }
@@ -442,11 +446,18 @@ mod tests {
         edit_raw(&mut decoder, &mut d, &mut shell, 0xe050);
         editor_text_at(11, 4, b">");
         let selected = editor_vga();
-        for scancode in [0xe050, 0xe04f, 0x1c, 0x3c, 0x3f, 0x40, 0x42, 0x2d] {
+        for scancode in [0xe050, 0xe04f, 0x3c, 0x3f, 0x40, 0x42, 0x2d] {
             edit_raw(&mut decoder, &mut d, &mut shell, scancode);
             assert_eq!(d.screen(), Screen::FileManager);
             assert_eq!(editor_vga(), selected);
         }
+        edit_raw(&mut decoder, &mut d, &mut shell, 0x1c);
+        assert_eq!(d.screen(), Screen::Editor);
+        editor_text_at(14, 6, b"alpha");
+        editor_text_at(8, 17, b"SAVED");
+        edit_raw(&mut decoder, &mut d, &mut shell, 0x01);
+        assert_eq!(d.screen(), Screen::FileManager);
+        assert_eq!(editor_vga(), selected);
         assert_eq!(shell.file_list().iter().map(|e| (e.name(), e.bytes())).collect::<alloc::vec::Vec<_>>(),
                    [("zed.txt", 3), ("alpha", 0)]);
         edit_raw(&mut decoder, &mut d, &mut shell, 0xe047);
@@ -471,6 +482,145 @@ mod tests {
         editor_text_at(14, 4, b"beta ");
         editor_text_at(51, 19, b"Bytes 6/8192");
         assert_eq!(shell.file_list().total_bytes(), 6);
+    }
+
+
+    #[test_case]
+    fn set1_file_manager_existing_editor_preserves_origin_save_discard_and_history() {
+        let memory = MemoryStats { regions: 0, bytes: 0 };
+        let mut d=Desktop::new(memory);
+        let mut shell=Shell::new(memory);
+        let mut decoder=DesktopDecoder::new(0);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x01);
+        edit_raw(&mut decoder,&mut d,&mut shell,0xe048);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        assert_eq!(d.screen(), Screen::FileManager);
+        let empty=editor_vga();
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        assert_eq!(d.screen(), Screen::FileManager);
+        assert_eq!(editor_vga(),empty);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x01);
+        edit_raw(&mut decoder,&mut d,&mut shell,0xe050);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        edit_text(&mut decoder,&mut d,&mut shell,"color 0a\ntouch zed.txt\nwrite zed.txt abc\ntouch alpha\n");
+        let mut full=shell.open_editor("Note.TXT").unwrap();
+        for _ in 0..512 { full.buffer_mut().insert(b'z').unwrap(); }
+        shell.save_editor(&mut full).unwrap();
+        edit_raw(&mut decoder,&mut d,&mut shell,0x01);
+        edit_raw(&mut decoder,&mut d,&mut shell,0xe048);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        edit_raw(&mut decoder,&mut d,&mut shell,0xe050);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        assert_eq!(d.screen(), Screen::Editor);
+        editor_text_at(14,6,b"alpha");
+        editor_text_at(8,17,b"SAVED");
+        editor_text_at(62,17,b"0/512");
+        edit_text(&mut decoder,&mut d,&mut shell,"hello");
+        edit_raw(&mut decoder,&mut d,&mut shell,0x3c);
+        assert_eq!(d.screen(), Screen::Editor);
+        assert_eq!(shell.open_editor("alpha").unwrap().buffer().bytes(),b"hello");
+        edit_raw(&mut decoder,&mut d,&mut shell,0x01);
+        assert_eq!(d.screen(), Screen::FileManager);
+        editor_text_at(11,4,b">");
+        editor_text_at(64,4,b"   5");
+        editor_text_at(51,19,b"Bytes 520/8192");
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        edit_raw(&mut decoder,&mut d,&mut shell,0xe04f);
+        edit_text(&mut decoder,&mut d,&mut shell,"x");
+        let dirty=editor_vga();
+        edit_raw(&mut decoder,&mut d,&mut shell,0x01);
+        editor_text_at(8,17,b"Discard changes? Y/N");
+        edit_text(&mut decoder,&mut d,&mut shell,"n");
+        assert_eq!(editor_vga(),dirty);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x01);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x01);
+        assert_eq!(editor_vga(),dirty);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x01);
+        edit_text(&mut decoder,&mut d,&mut shell,"y");
+        assert_eq!(d.screen(), Screen::FileManager);
+        editor_text_at(11,4,b">");
+        assert_eq!(shell.open_editor("alpha").unwrap().buffer().bytes(),b"hello");
+        edit_raw(&mut decoder,&mut d,&mut shell,0xe04f);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        assert_eq!(d.screen(), Screen::Editor);
+        editor_text_at(14,6,b"Note.TXT");
+        editor_text_at(62,17,b"512/512");
+        for _ in 0..8 { edit_raw(&mut decoder,&mut d,&mut shell,0xe050); }
+        edit_text(&mut decoder,&mut d,&mut shell,"q");
+        editor_text_at(8,17,b"Full");
+        edit_raw(&mut decoder,&mut d,&mut shell,0x0e);
+        edit_text(&mut decoder,&mut d,&mut shell,"q");
+        edit_raw(&mut decoder,&mut d,&mut shell,0x3c);
+        let bytes=shell.open_editor("note.txt").unwrap();
+        assert_eq!(bytes.buffer().len(),512);
+        assert!(bytes.buffer().bytes()[..511].iter().all(|&b| b==b'z'));
+        assert_eq!(bytes.buffer().bytes()[511],b'q');
+        edit_raw(&mut decoder,&mut d,&mut shell,0x01);
+        assert_eq!(d.screen(), Screen::FileManager);
+        editor_text_at(11,5,b">");
+        editor_text_at(64,5,b" 512");
+        edit_raw(&mut decoder,&mut d,&mut shell,0x01);
+        assert_eq!(d.screen(), Screen::Menu);
+        assert_eq!(d.selected(), Screen::FileManager);
+        edit_raw(&mut decoder,&mut d,&mut shell,0xe050);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        assert_eq!(d.screen(), Screen::Terminal);
+        let frame=editor_vga();
+        let plain=frame.iter().map(|w| *w as u8).collect::<alloc::vec::Vec<_>>();
+        assert_eq!(plain.windows(4).filter(|s| *s==b"os> ").count(),1);
+        assert_eq!(frame[24*80+5]>>8,0x0a);
+        edit_text(&mut decoder,&mut d,&mut shell,"history\n");
+        for (i,line) in [b"color 0a".as_slice(),b"touch zed.txt",b"write zed.txt abc",b"touch alpha"].iter().enumerate() {
+            editor_text_at(0,20+i,line);
+        }
+        edit_text(&mut decoder,&mut d,&mut shell,"type alpha\n");
+        editor_text_at(0,23,b"hello");
+        edit_text(&mut decoder,&mut d,&mut shell,"edit alpha\n");
+        assert_eq!(d.screen(), Screen::Editor);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x01);
+        assert_eq!(d.screen(), Screen::Terminal);
+    }
+
+    #[test_case]
+    fn set1_file_manager_stale_selection_refuses_missing_and_reselects_name_after_order_changes() {
+        let memory=MemoryStats { regions:0, bytes:0 };
+        let mut d=Desktop::new(memory);
+        let mut shell=Shell::new(memory);
+        let mut decoder=DesktopDecoder::new(0);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        edit_text(&mut decoder,&mut d,&mut shell,"touch first\ntouch middle\ntouch last\n");
+        edit_raw(&mut decoder,&mut d,&mut shell,0x01);
+        edit_raw(&mut decoder,&mut d,&mut shell,0xe048);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        edit_raw(&mut decoder,&mut d,&mut shell,0xe050);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        assert_eq!(d.screen(), Screen::Editor);
+        editor_text_at(14,6,b"middle");
+        // Test an out-of-band catalogue change through the very same Shell.
+        // Production has one desktop owner, so these changes do not interleave.
+        for ch in "del first\n".chars() { shell.on_char(ch); }
+        edit_raw(&mut decoder,&mut d,&mut shell,0x01);
+        assert_eq!(d.screen(), Screen::FileManager);
+        editor_text_at(11,3,b">");
+        editor_text_at(14,3,b"middle");
+        editor_text_at(14,4,b"last");
+        for ch in "del middle\n".chars() { shell.on_char(ch); }
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        assert_eq!(d.screen(), Screen::FileManager);
+        editor_text_at(14,20,b"Not found");
+        editor_text_at(11,3,b">");
+        editor_text_at(14,3,b"last");
+        assert!(shell.open_editor("middle").unwrap().is_new());
+        assert_eq!(shell.file_list().len(),1);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        assert_eq!(d.screen(), Screen::Editor);
+        editor_text_at(14,6,b"last");
+        for ch in "del last\n".chars() { shell.on_char(ch); }
+        edit_raw(&mut decoder,&mut d,&mut shell,0x01);
+        assert_eq!(d.screen(), Screen::FileManager);
+        editor_text_at(14,3,b"No files");
+        assert_eq!(shell.file_list().len(),0);
     }
 
     #[test_case]

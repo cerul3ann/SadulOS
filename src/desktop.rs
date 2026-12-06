@@ -33,10 +33,19 @@ const APPS: [(Screen, &str); 5] = [
     (Screen::FileManager, "File Manager"),
 ];
 
+#[derive(Clone, Copy)]
+enum EditorOrigin { Terminal, FileManager }
+
 struct ActiveEditor {
     session: EditorSession,
+    origin: EditorOrigin,
     error: Option<&'static str>,
     confirming: bool,
+}
+
+struct ActiveFiles {
+    list: FileList,
+    error: Option<&'static str>,
 }
 
 // These windows are mutually exclusive. Share their owned storage rather
@@ -44,7 +53,7 @@ struct ActiveEditor {
 enum ActiveWindow {
     None,
     Editor(ActiveEditor),
-    Files(FileList),
+    Files(ActiveFiles),
 }
 
 pub struct Desktop {
@@ -272,31 +281,54 @@ impl Desktop {
     /// The router supplies a fresh, owned snapshot from the same Shell.
     pub(crate) fn open_file_manager(&mut self, list: FileList) {
         if self.screen != Screen::FileManager { return; }
-        self.active = ActiveWindow::Files(list);
+        self.active = ActiveWindow::Files(ActiveFiles { list, error: None });
         self.render_file_manager();
     }
 
     pub(crate) fn render_file_manager(&self) {
         if self.screen != Screen::FileManager { return; }
-        let ActiveWindow::Files(list) = &self.active else { return; };
+        let ActiveWindow::Files(files) = &self.active else { return; };
         with_frame(|f| {
             let (face, cyan, shadow) = draw_base(f, &self.clock_text);
-            crate::file_manager::view::draw_file_manager(f, list, face, cyan, shadow);
+            crate::file_manager::view::draw_file_manager(f, &files.list, files.error, face, cyan, shadow);
         });
     }
 
     pub(crate) fn file_manager_input(&mut self, key: SelectionKey) -> bool {
         if self.screen != Screen::FileManager { return false; }
-        let ActiveWindow::Files(list) = &mut self.active else { return false; };
-        let changed = list.navigate(key);
-        if changed { self.render_file_manager(); }
+        let ActiveWindow::Files(files) = &mut self.active else { return false; };
+        let changed = files.list.navigate(key);
+        if changed {
+            files.error = None;
+            self.render_file_manager();
+        }
         changed
+    }
+
+    /// Enter uses the selected owned name, not synthetic terminal input.
+    pub(crate) fn file_manager_open_selected(&mut self, shell: &Shell) {
+        if self.screen != Screen::FileManager { return; }
+        let ActiveWindow::Files(files) = &self.active else { return; };
+        let Some(name) = files.list.selected_name() else { return; };
+        match shell.open_existing_editor(name) {
+            Ok(session) => self.enter_editor(session, EditorOrigin::FileManager),
+            Err(error) => {
+                let mut list = shell.file_list();
+                list.select_name(name);
+                self.active = ActiveWindow::Files(ActiveFiles { list, error: Some(error.message()) });
+                self.render_file_manager();
+            }
+        }
     }
 
     /// Enter one owned document from the existing Terminal shell.
     pub(crate) fn open_editor(&mut self, session: EditorSession) {
         if self.screen != Screen::Terminal { return; }
-        self.active = ActiveWindow::Editor(ActiveEditor { session, error: None, confirming: false });
+        self.enter_editor(session, EditorOrigin::Terminal);
+    }
+
+    fn enter_editor(&mut self, session: EditorSession, origin: EditorOrigin) {
+        self.active = ActiveWindow::Editor(ActiveEditor { session, origin, error: None, confirming: false });
         self.screen = Screen::Editor;
         self.render_active_editor();
     }
@@ -308,8 +340,8 @@ impl Desktop {
         }
     }
 
-    /// Return true only when the owned document was closed. The router then
-    /// restores the ordinary Terminal view, not the menu or a new Shell.
+    /// Return true only when the owned document was closed. Terminal gets
+    /// its ordinary prompt; File Manager gets a new snapshot of the same RAMFS.
     pub(crate) fn editor_input(&mut self, key: EditorKey, shell: &mut Shell) -> bool {
         if self.screen != Screen::Editor { return false; }
         let ActiveWindow::Editor(editor) = &mut self.active else { return false; };
@@ -352,8 +384,19 @@ impl Desktop {
             }
         };
         if close {
-            self.active = ActiveWindow::None; // Drop the unsaved draft, never write implicitly.
-            self.screen = Screen::Terminal;
+            let origin = editor.origin;
+            let name = editor.session.owned_name();
+            // Drop the unsaved draft, never write implicitly.
+            self.active = ActiveWindow::None;
+            match origin {
+                EditorOrigin::Terminal => self.screen = Screen::Terminal,
+                EditorOrigin::FileManager => {
+                    let mut list = shell.file_list();
+                    list.select_name(name);
+                    self.screen = Screen::FileManager;
+                    self.open_file_manager(list);
+                }
+            }
             return true;
         }
         if redraw { self.render_active_editor(); }
@@ -1015,7 +1058,7 @@ mod tests {
                 overlay(&mut row, 70, b"VGA 80x25");
             } else if y == 24 {
                 attrs.fill(0x30);
-                overlay(&mut row, 1, b"Up/Down  Select    Home/End  First/Last    Esc  Menu");
+                overlay(&mut row, 1, b"Up/Down  Select    Home/End  First/Last    Enter  Open    Esc  Menu");
             }
             if (2..=23).contains(&y) { attrs[71] = 0x00; }
             if y == 23 { attrs[10..72].fill(0x00); }

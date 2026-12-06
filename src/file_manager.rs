@@ -52,6 +52,18 @@ impl FileList {
     pub(crate) fn total_bytes(&self) -> usize { self.total_bytes }
     pub(crate) fn selected(&self) -> Option<usize> { self.selected }
 
+    /// Copy the validated name before replacing the active list with Editor.
+    pub(crate) fn selected_name(&self) -> Option<Name> {
+        self.get(self.selected?).map(|entry| entry.name)
+    }
+
+    /// A refreshed catalogue may have changed order. Keep the actual file,
+    /// not its old index; a missing name falls back to the first row or None.
+    pub(crate) fn select_name(&mut self, name: Name) {
+        let found = self.iter().position(|entry| entry.name == name);
+        self.selected = found.or(if self.len == 0 { None } else { Some(0) });
+    }
+
     /// Move within the occupied prefix, without wrapping at either edge.
     pub(crate) fn navigate(&mut self, key: SelectionKey) -> bool {
         let Some(old) = self.selected else { return false; };

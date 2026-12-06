@@ -192,6 +192,10 @@ impl Shell {
         crate::editor::EditorSession::open(&self.files, name)
     }
 
+    pub(crate) fn open_existing_editor(&self, name: crate::ramfs::Name) -> Result<crate::editor::EditorSession, crate::ramfs::Error> {
+        crate::editor::EditorSession::open_existing(&self.files, name)
+    }
+
     pub(crate) fn save_editor(&mut self, session: &mut crate::editor::EditorSession) -> Result<(), crate::ramfs::Error> {
         session.save(&mut self.files)
     }
