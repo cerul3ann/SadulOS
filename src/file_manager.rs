@@ -1,5 +1,6 @@
 //! Bounded, owned catalogue metadata for the desktop's file list.
 use crate::ramfs::{Name, RamFs};
+use crate::shell::Shell;
 pub(crate) mod view;
 
 const FILE_LIMIT: usize = 16;
@@ -15,14 +16,81 @@ impl Entry {
     pub(crate) fn bytes(&self) -> usize { usize::from(self.bytes) }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum SelectionKey { Up, Down, Home, End }
+/// Events borrow the Shell only during submission, never across input events.
+pub(crate) enum SelectionKey<'a> {
+    Up, Down, Home, End,
+    New, Insert(u8), Backspace, Cancel, Submit(&'a mut Shell),
+}
+
+const NAME_LIMIT: usize = 24;
+struct NameDialog {
+    bytes: [u8; NAME_LIMIT],
+    len: usize,
+    overflow: bool,
+    error: Option<&'static str>,
+}
+
+impl NameDialog {
+    fn new() -> Self {
+        Self { bytes: [0; NAME_LIMIT], len: 0, overflow: false, error: None }
+    }
+
+    fn text(&self) -> &str {
+        core::str::from_utf8(&self.bytes[..self.len]).expect("printable ASCII input")
+    }
+
+    fn insert(&mut self, byte: u8) -> bool {
+        if !(b' '..=b'~').contains(&byte) { return false; }
+        if self.overflow || self.len == NAME_LIMIT {
+            // Reject additional input visibly, and block confirmation until
+            // an explicit Backspace acknowledges the rejected overflow.
+            self.overflow = true;
+            self.error = Some("Name too long");
+        } else {
+            self.bytes[self.len] = byte;
+            self.len += 1;
+            self.error = None;
+        }
+        true
+    }
+
+    fn backspace(&mut self) -> bool {
+        if self.overflow {
+            self.overflow = false; // Discard the rejected input, retain the accepted prefix.
+        } else if self.len != 0 {
+            self.len -= 1;
+            self.bytes[self.len] = 0;
+        } else if self.error.is_none() {
+            return false;
+        }
+        self.error = None;
+        true
+    }
+
+    fn submit(&mut self, shell: &mut Shell) -> Option<Name> {
+        if self.overflow {
+            self.error = Some("Name too long");
+            return None;
+        }
+        match Name::parse(self.text()).and_then(|name| {
+            shell.create_file(name)?;
+            Ok(name)
+        }) {
+            Ok(name) => Some(name),
+            Err(error) => {
+                self.error = Some(error.message());
+                None
+            }
+        }
+    }
+}
 
 pub(crate) struct FileList {
     entries: [Option<Entry>; FILE_LIMIT],
     len: usize,
     total_bytes: usize,
     selected: Option<usize>,
+    dialog: Option<NameDialog>,
 }
 
 impl FileList {
@@ -34,6 +102,7 @@ impl FileList {
             len: 0,
             total_bytes: 0,
             selected: None,
+            dialog: None,
         };
         // RamFs::entries yields at most 16 validated names with lengths <= 512.
         for (name, bytes) in files.entries() {
@@ -64,14 +133,42 @@ impl FileList {
         self.selected = found.or(if self.len == 0 { None } else { Some(0) });
     }
 
-    /// Move within the occupied prefix, without wrapping at either edge.
-    pub(crate) fn navigate(&mut self, key: SelectionKey) -> bool {
+    /// Consume a dialog Cancel/Submit even on failure. Outside the dialog
+    /// return false for those events so the router may close/open the list.
+    /// This preserves the existing desktop's synchronous input/redraw path.
+    pub(crate) fn navigate(&mut self, key: SelectionKey<'_>) -> bool {
+        if let Some(dialog) = &mut self.dialog {
+            return match key {
+                SelectionKey::Cancel => {
+                    self.dialog = None;
+                    true
+                }
+                SelectionKey::Submit(shell) => {
+                    if let Some(name) = dialog.submit(shell) {
+                        let mut refreshed = shell.file_list();
+                        refreshed.select_name(name);
+                        *self = refreshed;
+                    }
+                    true
+                }
+                SelectionKey::Insert(byte) => dialog.insert(byte),
+                SelectionKey::Backspace => dialog.backspace(),
+                _ => false,
+            };
+        }
+        if matches!(key, SelectionKey::New) {
+            self.dialog = Some(NameDialog::new());
+            return true;
+        }
+
+        // Move only within the occupied prefix, without wrapping.
         let Some(old) = self.selected else { return false; };
         let next = match key {
             SelectionKey::Up => old.saturating_sub(1),
             SelectionKey::Down => (old + 1).min(self.len - 1),
             SelectionKey::Home => 0,
             SelectionKey::End => self.len - 1,
+            _ => return false,
         };
         self.selected = Some(next);
         next != old

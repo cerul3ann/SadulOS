@@ -4,8 +4,8 @@ use crate::desktop::field;
 use crate::vga_buffer::{ColorCode, Frame};
 
 pub(crate) fn draw_file_manager(f: &mut Frame<'_>, list: &FileList, error: Option<&'static str>, face: ColorCode, cyan: ColorCode, shadow: ColorCode) {
-    // All sixteen entries fit without scrolling. Rows 20 and 21 remain
-    // reserved for the later file-operation dialogs.
+    // All sixteen entries fit without scrolling. Rows 20 and 21 hold
+    // the active bounded name field and its validation/operation status.
     f.window(9, 1, 62, 22, face, shadow);
     f.text(33, 1, " File Manager ", face);
     f.text(14, 2, "Name", face);
@@ -20,10 +20,19 @@ pub(crate) fn draw_file_manager(f: &mut Frame<'_>, list: &FileList, error: Optio
         f.text(14, y, entry.name(), color);
         field(f, 64, y, color, format_args!("{:>4}", entry.bytes()));
     }
-    if list.len() == 0 { f.text(14, 3, "No files", face); }
+    if list.len() == 0 { f.text(14, 3, "No files. F2 New", face); }
     field(f, 13, 19, face, format_args!("Files {}/16", list.len()));
     field(f, 51, 19, face, format_args!("Bytes {}/8192", list.total_bytes()));
-    if let Some(message) = error { f.text(14, 20, message, face); }
-    // Advertise only implemented actions; future cards add the operation keys.
-    f.text(1, 24, "Up/Down  Select    Home/End  First/Last    Enter  Open    Esc  Menu", cyan);
+    if let Some(dialog) = &list.dialog {
+        f.text(13, 20, "New name:", face);
+        f.fill(24, 20, 25, 1, b' ', cyan);
+        f.text(24, 20, dialog.text(), cyan);
+        f.cell(24 + dialog.len, 20, b'_', face);
+        if let Some(message) = dialog.error { f.text(14, 21, message, face); }
+        f.text(1, 24, "Enter  Create    Backspace  Erase    Esc  Cancel", cyan);
+    } else {
+        if let Some(message) = error { f.text(14, 20, message, face); }
+        // Advertise only implemented actions.
+        f.text(1, 24, "Up/Down Home/End  Enter Open  F2 New  Esc Menu", cyan);
+    }
 }

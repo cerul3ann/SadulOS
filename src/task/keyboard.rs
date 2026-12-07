@@ -203,6 +203,10 @@ fn route(key: DecodedKey, desktop: &mut Desktop, shell: &mut Shell) {
         return;
     }
     if matches!(key, Unicode('\x1b') | RawKey(KeyCode::Escape)) {
+        if desktop.screen() == Screen::FileManager
+            && desktop.file_manager_input(crate::file_manager::SelectionKey::Cancel) {
+            return;
+        }
         return_to_menu(desktop, shell);
         return;
     }
@@ -275,10 +279,15 @@ fn route(key: DecodedKey, desktop: &mut Desktop, shell: &mut Shell) {
                 RawKey(KeyCode::ArrowDown) => SelectionKey::Down,
                 RawKey(KeyCode::Home) => SelectionKey::Home,
                 RawKey(KeyCode::End) => SelectionKey::End,
+                RawKey(KeyCode::F2) => SelectionKey::New,
+                Unicode('\x08') | RawKey(KeyCode::Backspace) => SelectionKey::Backspace,
                 Unicode('\n' | '\r') => {
-                    desktop.file_manager_open_selected(shell);
+                    if !desktop.file_manager_input(SelectionKey::Submit(shell)) {
+                        desktop.file_manager_open_selected(shell);
+                    }
                     return;
                 }
+                Unicode(ch @ ' '..='~') => SelectionKey::Insert(ch as u8),
                 _ => return, // Other file operations are connected by later cards.
             };
             desktop.file_manager_input(action);
@@ -446,11 +455,16 @@ mod tests {
         edit_raw(&mut decoder, &mut d, &mut shell, 0xe050);
         editor_text_at(11, 4, b">");
         let selected = editor_vga();
-        for scancode in [0xe050, 0xe04f, 0x3c, 0x3f, 0x40, 0x42, 0x2d] {
+        for scancode in [0xe050, 0xe04f, 0x3f, 0x40, 0x42, 0x2d] {
             edit_raw(&mut decoder, &mut d, &mut shell, scancode);
             assert_eq!(d.screen(), Screen::FileManager);
             assert_eq!(editor_vga(), selected);
         }
+        edit_raw(&mut decoder, &mut d, &mut shell, 0x3c);
+        editor_text_at(13, 20, b"New name:");
+        edit_raw(&mut decoder, &mut d, &mut shell, 0x01);
+        assert_eq!(d.screen(), Screen::FileManager);
+        assert_eq!(editor_vga(), selected);
         edit_raw(&mut decoder, &mut d, &mut shell, 0x1c);
         assert_eq!(d.screen(), Screen::Editor);
         editor_text_at(14, 6, b"alpha");
@@ -621,6 +635,197 @@ mod tests {
         assert_eq!(d.screen(), Screen::FileManager);
         editor_text_at(14,3,b"No files");
         assert_eq!(shell.file_list().len(),0);
+    }
+
+
+    fn file_create_frame(d: &Desktop, entries: &[(&str, usize)], selected: Option<usize>, name: &str, error: Option<&str>, clock: &[u8; 8]) {
+        assert_eq!(d.screen(), Screen::FileManager);
+        let mut expected = [u16::from_le_bytes([b' ', 0x17]); 2000];
+        let put = |cells: &mut [u16;2000], x, y, text: &[u8], attr| {
+            for (i,&byte) in text.iter().enumerate() { cells[y*80+x+i]=u16::from_le_bytes([byte,attr]); }
+        };
+        expected[..80].fill(0x7020);
+        expected[24*80..].fill(0x3020);
+        put(&mut expected,1,0,b"SadulOS",0x70);
+        put(&mut expected,56,0,clock,0x70);
+        put(&mut expected,70,0,b"VGA 80x25",0x70);
+        for y in 2..=23 { expected[y*80+71]=0x20; }
+        expected[23*80+10..23*80+72].fill(0x20);
+        for y in 1..=22 {
+            expected[y*80+9..y*80+71].fill(0x7020);
+            if y==1 || y==22 {
+                expected[y*80+10..y*80+70].fill(u16::from_le_bytes([b'-',0x70]));
+                put(&mut expected,9,y,b"+",0x70);
+                put(&mut expected,70,y,b"+",0x70);
+            } else {
+                put(&mut expected,9,y,b"|",0x70);
+                put(&mut expected,70,y,b"|",0x70);
+            }
+        }
+        put(&mut expected,33,1,b" File Manager ",0x70);
+        put(&mut expected,14,2,b"Name",0x70);
+        put(&mut expected,63,2,b"Bytes",0x70);
+        for (i,(entry,size)) in entries.iter().enumerate() {
+            let y=3+i;
+            let attr=if selected==Some(i) {
+                expected[y*80+11..y*80+69].fill(0x3020);
+                put(&mut expected,11,y,b">",0x30);
+                0x30
+            } else {0x70};
+            put(&mut expected,14,y,entry.as_bytes(),attr);
+            put(&mut expected,64,y,alloc::format!("{:>4}",size).as_bytes(),attr);
+        }
+        if entries.is_empty() { put(&mut expected,14,3,b"No files. F2 New",0x70); }
+        put(&mut expected,13,19,alloc::format!("Files {}/16",entries.len()).as_bytes(),0x70);
+        put(&mut expected,51,19,alloc::format!("Bytes {}/8192",entries.iter().map(|(_,size)|size).sum::<usize>()).as_bytes(),0x70);
+        put(&mut expected,13,20,b"New name:",0x70);
+        expected[20*80+24..20*80+49].fill(0x3020);
+        put(&mut expected,24,20,name.as_bytes(),0x30);
+        put(&mut expected,24+name.len(),20,b"_",0x70);
+        if let Some(message)=error {put(&mut expected,14,21,message.as_bytes(),0x70);}
+        put(&mut expected,1,24,b"Enter  Create    Backspace  Erase    Esc  Cancel",0x30);
+        let actual=editor_vga();
+        for i in 0..2000 {
+            assert_eq!(actual[i],expected[i],"new file dialog cell {}",i);
+        }
+    }
+
+    #[test_case]
+    fn set1_file_manager_create_validates_name_overflow_and_consumes_one_key() {
+        let memory=MemoryStats { regions:0, bytes:0 };
+        let mut d=Desktop::new(memory);
+        let mut shell=Shell::new(memory);
+        let mut decoder=DesktopDecoder::new(0);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        edit_text(&mut decoder,&mut d,&mut shell,"color 0a\necho seed\n");
+        edit_raw(&mut decoder,&mut d,&mut shell,0x01);
+        edit_raw(&mut decoder,&mut d,&mut shell,0xe048);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x3c);
+        file_create_frame(&d,&[],None,"",None,b"--:--:--");
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        file_create_frame(&d,&[],None,"",Some("Invalid name"),b"--:--:--");
+        edit_raw(&mut decoder,&mut d,&mut shell,0x35); // /
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        file_create_frame(&d,&[],None,"/",Some("Invalid name"),b"--:--:--");
+        edit_raw(&mut decoder,&mut d,&mut shell,0x0e);
+        let prefix="abcdefghijklmnopqrstuvwx";
+        edit_text(&mut decoder,&mut d,&mut shell,prefix);
+        file_create_frame(&d,&[],None,prefix,None,b"--:--:--");
+        edit_text(&mut decoder,&mut d,&mut shell,"q");
+        file_create_frame(&d,&[],None,prefix,Some("Name too long"),b"--:--:--");
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        assert!(shell.file_list().len()==0);
+        file_create_frame(&d,&[],None,prefix,Some("Name too long"),b"--:--:--");
+        let before=editor_vga();
+        d.update_clock(*b"12:34:56");
+        let after=editor_vga();
+        assert_ne!(before,after);
+        for i in 0..2000 { if !(56..64).contains(&i) {assert_eq!(before[i],after[i]);} }
+        file_create_frame(&d,&[],None,prefix,Some("Name too long"),b"12:34:56");
+        for key in [0x3c,0x3f,0x40,0x42,0xe048,0xe050,0xe047,0xe04f,0x0f] {
+            edit_raw(&mut decoder,&mut d,&mut shell,key);
+            assert_eq!(editor_vga(),after);
+        }
+        edit_raw(&mut decoder,&mut d,&mut shell,0x0e); // explicitly remove rejected overflow attempt
+        file_create_frame(&d,&[],None,prefix,None,b"12:34:56");
+        edit_raw(&mut decoder,&mut d,&mut shell,0x0e); // deliberate accepted-byte edit
+        edit_text(&mut decoder,&mut d,&mut shell,"z");
+        let name="abcdefghijklmnopqrstuvwz";
+        file_create_frame(&d,&[],None,name,None,b"12:34:56");
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        assert_eq!(d.screen(),Screen::FileManager);
+        editor_text_at(11,3,b">");
+        editor_text_at(14,3,name.as_bytes());
+        assert_eq!(shell.file_list().get(0).map(|e|(e.name(),e.bytes())),Some((name,0)));
+        assert_eq!(shell.file_list().len(),1);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        assert_eq!(d.screen(),Screen::Editor);
+        editor_text_at(8,17,b"SAVED");
+        edit_text(&mut decoder,&mut d,&mut shell,"abc");
+        edit_raw(&mut decoder,&mut d,&mut shell,0x3c);
+        assert_eq!(d.screen(),Screen::Editor);
+        editor_text_at(8,17,b"SAVED");
+        edit_raw(&mut decoder,&mut d,&mut shell,0x01);
+        assert_eq!(d.screen(),Screen::FileManager);
+        let list_frame=editor_vga();
+        edit_raw(&mut decoder,&mut d,&mut shell,0x3c);
+        // Produce an uppercase spelling of the same name with real Set1
+        // Shift make/release surrounding the regular make/break keys.
+        for data in [0x2a,0x1e,0x9e,0xaa] {
+            if let Some(key)=decoder.decode(0,data) {route(key,&mut d,&mut shell);}
+        }
+        edit_text(&mut decoder,&mut d,&mut shell,&name[1..]);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        let duplicate="Abcdefghijklmnopqrstuvwz";
+        file_create_frame(&d,&[(name,3)],Some(0),duplicate,Some("Already exists"),b"12:34:56");
+        assert_eq!(shell.file_list().len(),1);
+        assert_eq!(shell.open_editor(name).unwrap().buffer().bytes(),b"abc");
+        edit_raw(&mut decoder,&mut d,&mut shell,0x01);
+        assert_eq!(d.screen(),Screen::FileManager);
+        assert_eq!(editor_vga(),list_frame);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x3c);
+        edit_text(&mut decoder,&mut d,&mut shell,"cancel");
+        edit_raw(&mut decoder,&mut d,&mut shell,0x01);
+        assert_eq!(editor_vga(),list_frame);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x01);
+        assert_eq!(d.screen(),Screen::Menu);
+        assert_eq!(d.selected(),Screen::FileManager);
+        edit_raw(&mut decoder,&mut d,&mut shell,0xe050);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        edit_text(&mut decoder,&mut d,&mut shell,"history\n");
+        editor_text_at(0,22,b"color 0a");
+        editor_text_at(0,23,b"echo seed");
+        assert_eq!(shell.file_list().len(),1);
+    }
+
+    #[test_case]
+    fn set1_file_manager_create_full_directory_preserves_selection_and_retries_after_space() {
+        let memory=MemoryStats { regions:0, bytes:0 };
+        let mut d=Desktop::new(memory);
+        let mut shell=Shell::new(memory);
+        let mut decoder=DesktopDecoder::new(0);
+        let names=["a","b","c","d","e","f","g","h","i","j","k","l","m","n","o","p"];
+        for (i,name) in names.iter().enumerate() {
+            let mut session=shell.open_editor(name).unwrap();
+            session.buffer_mut().insert(b'A'+i as u8).unwrap();
+            shell.save_editor(&mut session).unwrap();
+        }
+        let rows: [(&str, usize);16]=core::array::from_fn(|i|(names[i],1));
+        edit_raw(&mut decoder,&mut d,&mut shell,0xe048);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        edit_raw(&mut decoder,&mut d,&mut shell,0xe04f);
+        let before=editor_vga();
+        edit_raw(&mut decoder,&mut d,&mut shell,0x3c);
+        edit_text(&mut decoder,&mut d,&mut shell,"spare");
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        file_create_frame(&d,&rows,Some(15),"spare",Some("Directory full"),b"--:--:--");
+        assert_eq!(shell.file_list().len(),16);
+        assert_eq!(shell.file_list().total_bytes(),16);
+        for (i,name) in names.iter().enumerate() {
+            assert_eq!(shell.open_editor(name).unwrap().buffer().bytes(),&[b'A'+i as u8]);
+        }
+        edit_raw(&mut decoder,&mut d,&mut shell,0x01);
+        assert_eq!(d.screen(),Screen::FileManager);
+        assert_eq!(before,editor_vga());
+        edit_raw(&mut decoder,&mut d,&mut shell,0x01);
+        edit_raw(&mut decoder,&mut d,&mut shell,0xe050);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        edit_text(&mut decoder,&mut d,&mut shell,"del a\n");
+        edit_raw(&mut decoder,&mut d,&mut shell,0x01);
+        edit_raw(&mut decoder,&mut d,&mut shell,0xe048);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x3c);
+        edit_text(&mut decoder,&mut d,&mut shell,"spare");
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        assert_eq!(d.screen(),Screen::FileManager);
+        editor_text_at(11,18,b">");
+        editor_text_at(14,18,b"spare");
+        assert_eq!(shell.file_list().get(15).map(|e|(e.name(),e.bytes())),Some(("spare",0)));
+        assert_eq!(shell.file_list().total_bytes(),15);
+        for (i,name) in names.iter().enumerate().skip(1) {
+            assert_eq!(shell.open_editor(name).unwrap().buffer().bytes(),&[b'A'+i as u8]);
+        }
     }
 
     #[test_case]

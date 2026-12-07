@@ -1058,7 +1058,7 @@ mod tests {
                 overlay(&mut row, 70, b"VGA 80x25");
             } else if y == 24 {
                 attrs.fill(0x30);
-                overlay(&mut row, 1, b"Up/Down  Select    Home/End  First/Last    Enter  Open    Esc  Menu");
+                overlay(&mut row, 1, b"Up/Down Home/End  Enter Open  F2 New  Esc Menu");
             }
             if (2..=23).contains(&y) { attrs[71] = 0x00; }
             if y == 23 { attrs[10..72].fill(0x00); }
@@ -1089,7 +1089,7 @@ mod tests {
                     let count = alloc::format!("{:>4}", size);
                     overlay(&mut row, 64, count.as_bytes());
                 } else if y == 3 && entries.is_empty() {
-                    overlay(&mut row, 14, b"No files");
+                    overlay(&mut row, 14, b"No files. F2 New");
                 }
             }
             if y == 19 {

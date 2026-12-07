@@ -200,6 +200,11 @@ impl Shell {
         session.save(&mut self.files)
     }
 
+    /// File Manager creates exactly one empty entry through the same RAMFS.
+    pub(crate) fn create_file(&mut self, name: crate::ramfs::Name) -> Result<(), crate::ramfs::Error> {
+        self.files.touch(name.as_str())
+    }
+
     /// Snapshot only the metadata of the same RAMFS used by terminal commands.
     pub(crate) fn file_list(&self) -> crate::file_manager::FileList {
         crate::file_manager::FileList::from_ramfs(&self.files)
