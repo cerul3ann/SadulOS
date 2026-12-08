@@ -205,6 +205,14 @@ impl Shell {
         self.files.touch(name.as_str())
     }
 
+    pub(crate) fn copy_file(&mut self, source: crate::ramfs::Name, destination: crate::ramfs::Name) -> Result<(), crate::ramfs::Error> {
+        self.files.copy(source.as_str(), destination.as_str())
+    }
+
+    pub(crate) fn rename_file(&mut self, source: crate::ramfs::Name, destination: crate::ramfs::Name) -> Result<(), crate::ramfs::Error> {
+        self.files.rename(source.as_str(), destination.as_str())
+    }
+
     /// Snapshot only the metadata of the same RAMFS used by terminal commands.
     pub(crate) fn file_list(&self) -> crate::file_manager::FileList {
         crate::file_manager::FileList::from_ramfs(&self.files)

@@ -280,6 +280,8 @@ fn route(key: DecodedKey, desktop: &mut Desktop, shell: &mut Shell) {
                 RawKey(KeyCode::Home) => SelectionKey::Home,
                 RawKey(KeyCode::End) => SelectionKey::End,
                 RawKey(KeyCode::F2) => SelectionKey::New,
+                RawKey(KeyCode::F5) => SelectionKey::Copy,
+                RawKey(KeyCode::F6) => SelectionKey::Rename,
                 Unicode('\x08') | RawKey(KeyCode::Backspace) => SelectionKey::Backspace,
                 Unicode('\n' | '\r') => {
                     if !desktop.file_manager_input(SelectionKey::Submit(shell)) {
@@ -455,8 +457,16 @@ mod tests {
         edit_raw(&mut decoder, &mut d, &mut shell, 0xe050);
         editor_text_at(11, 4, b">");
         let selected = editor_vga();
-        for scancode in [0xe050, 0xe04f, 0x3f, 0x40, 0x42, 0x2d] {
+        for scancode in [0xe050, 0xe04f, 0x42, 0x2d] {
             edit_raw(&mut decoder, &mut d, &mut shell, scancode);
+            assert_eq!(d.screen(), Screen::FileManager);
+            assert_eq!(editor_vga(), selected);
+        }
+        for (code, label) in [(0x3f, b"Copy".as_slice()), (0x40, b"Rename".as_slice())] {
+            edit_raw(&mut decoder, &mut d, &mut shell, code);
+            editor_text_at(11, 20, label);
+            editor_text_at(18, 20, b"alpha");
+            edit_raw(&mut decoder, &mut d, &mut shell, 0x01);
             assert_eq!(d.screen(), Screen::FileManager);
             assert_eq!(editor_vga(), selected);
         }
@@ -639,6 +649,10 @@ mod tests {
 
 
     fn file_create_frame(d: &Desktop, entries: &[(&str, usize)], selected: Option<usize>, name: &str, error: Option<&str>, clock: &[u8; 8]) {
+        file_name_frame(d,entries,selected,"New","",name,error,clock);
+    }
+
+    fn file_name_frame(d: &Desktop, entries: &[(&str, usize)], selected: Option<usize>, mode: &str, source: &str, name: &str, error: Option<&str>, clock: &[u8; 8]) {
         assert_eq!(d.screen(), Screen::FileManager);
         let mut expected = [u16::from_le_bytes([b' ', 0x17]); 2000];
         let put = |cells: &mut [u16;2000], x, y, text: &[u8], attr| {
@@ -678,15 +692,24 @@ mod tests {
         if entries.is_empty() { put(&mut expected,14,3,b"No files. F2 New",0x70); }
         put(&mut expected,13,19,alloc::format!("Files {}/16",entries.len()).as_bytes(),0x70);
         put(&mut expected,51,19,alloc::format!("Bytes {}/8192",entries.iter().map(|(_,size)|size).sum::<usize>()).as_bytes(),0x70);
-        put(&mut expected,13,20,b"New name:",0x70);
-        expected[20*80+24..20*80+49].fill(0x3020);
-        put(&mut expected,24,20,name.as_bytes(),0x30);
-        put(&mut expected,24+name.len(),20,b"_",0x70);
+        let start = if mode == "New" {
+            put(&mut expected,13,20,b"New name:",0x70);
+            24
+        } else {
+            put(&mut expected,11,20,mode.as_bytes(),0x70);
+            put(&mut expected,18,20,source.as_bytes(),0x70);
+            put(&mut expected,42,20,b"->",0x70);
+            44
+        };
+        expected[20*80+start..20*80+start+25].fill(0x3020);
+        put(&mut expected,start,20,name.as_bytes(),0x30);
+        put(&mut expected,start+name.len(),20,b"_",0x70);
         if let Some(message)=error {put(&mut expected,14,21,message.as_bytes(),0x70);}
-        put(&mut expected,1,24,b"Enter  Create    Backspace  Erase    Esc  Cancel",0x30);
+        let footer=alloc::format!("Enter  {}    Backspace  Erase    Esc  Cancel",if mode=="New" {"Create"} else {mode});
+        put(&mut expected,1,24,footer.as_bytes(),0x30);
         let actual=editor_vga();
         for i in 0..2000 {
-            assert_eq!(actual[i],expected[i],"new file dialog cell {}",i);
+            assert_eq!(actual[i],expected[i],"file name dialog cell {}",i);
         }
     }
 
@@ -826,6 +849,191 @@ mod tests {
         for (i,name) in names.iter().enumerate().skip(1) {
             assert_eq!(shell.open_editor(name).unwrap().buffer().bytes(),&[b'A'+i as u8]);
         }
+    }
+
+
+    #[test_case]
+    fn set1_file_manager_copy_rename_preserve_independent_bytes_and_canonical_selection() {
+        let memory=MemoryStats { regions:0, bytes:0 };
+        let mut d=Desktop::new(memory);
+        let mut shell=Shell::new(memory);
+        let mut decoder=DesktopDecoder::new(0);
+        edit_raw(&mut decoder,&mut d,&mut shell,0xe048);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        let empty=editor_vga();
+        for code in [0x3f,0x40,0x42] {
+            edit_raw(&mut decoder,&mut d,&mut shell,code);
+            assert_eq!(d.screen(),Screen::FileManager);
+            assert_eq!(editor_vga(),empty);
+        }
+        edit_raw(&mut decoder,&mut d,&mut shell,0x01);
+        edit_raw(&mut decoder,&mut d,&mut shell,0xe050);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        edit_text(&mut decoder,&mut d,&mut shell,"color 0a\ntouch keep\nwrite keep seed\n");
+        let source="abcdefghijklmnopqrstuvwx";
+        let target="zyxwvutsrqponmlkjihgfedc";
+        assert_eq!((source.len(),target.len()),(24,24));
+        let payload: [u8;512]=core::array::from_fn(|i|b'a'+(i%26) as u8);
+        let mut session=shell.open_editor(source).unwrap();
+        for &b in &payload {session.buffer_mut().insert(b).unwrap();}
+        shell.save_editor(&mut session).unwrap();
+        let mut occupied=shell.open_editor("Occupied").unwrap();
+        occupied.buffer_mut().insert(b'!').unwrap();
+        shell.save_editor(&mut occupied).unwrap();
+        let rows=[("keep",4),(source,512),("Occupied",1)];
+        edit_raw(&mut decoder,&mut d,&mut shell,0x01);
+        edit_raw(&mut decoder,&mut d,&mut shell,0xe048);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        edit_raw(&mut decoder,&mut d,&mut shell,0xe050);
+        let original_frame=editor_vga();
+        edit_raw(&mut decoder,&mut d,&mut shell,0x3f); // F5
+        file_name_frame(&d,&rows,Some(1),"Copy",source,"",None,b"--:--:--");
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        file_name_frame(&d,&rows,Some(1),"Copy",source,"",Some("Invalid name"),b"--:--:--");
+        edit_raw(&mut decoder,&mut d,&mut shell,0x35);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        file_name_frame(&d,&rows,Some(1),"Copy",source,"/",Some("Invalid name"),b"--:--:--");
+        edit_raw(&mut decoder,&mut d,&mut shell,0x0e);
+        edit_text(&mut decoder,&mut d,&mut shell,"occupied");
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        file_name_frame(&d,&rows,Some(1),"Copy",source,"occupied",Some("Already exists"),b"--:--:--");
+        edit_raw(&mut decoder,&mut d,&mut shell,0x01);
+        assert_eq!(editor_vga(),original_frame);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x3f);
+        edit_text(&mut decoder,&mut d,&mut shell,target);
+        edit_text(&mut decoder,&mut d,&mut shell,"q");
+        file_name_frame(&d,&rows,Some(1),"Copy",source,target,Some("Name too long"),b"--:--:--");
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        assert_eq!(shell.file_list().len(),3);
+        let before=editor_vga();
+        d.update_clock(*b"12:34:56");
+        let after=editor_vga();
+        for i in 0..2000 {if !(56..64).contains(&i) {assert_eq!(before[i],after[i]);}}
+        file_name_frame(&d,&rows,Some(1),"Copy",source,target,Some("Name too long"),b"12:34:56");
+        for key in [0x3c,0x3f,0x40,0x42,0xe048,0xe050,0xe047,0xe04f,0x0f] {
+            edit_raw(&mut decoder,&mut d,&mut shell,key);
+            assert_eq!(editor_vga(),after);
+        }
+        edit_raw(&mut decoder,&mut d,&mut shell,0x0e);
+        file_name_frame(&d,&rows,Some(1),"Copy",source,target,None,b"12:34:56");
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        assert_eq!(d.screen(),Screen::FileManager);
+        editor_text_at(11,6,b">");
+        editor_text_at(14,6,target.as_bytes());
+        assert_eq!(shell.file_list().total_bytes(),1029);
+        assert_eq!(shell.open_editor(target).unwrap().buffer().bytes(),&payload);
+        // Select the original and change its first byte in the actual Editor.
+        edit_raw(&mut decoder,&mut d,&mut shell,0xe047);
+        edit_raw(&mut decoder,&mut d,&mut shell,0xe050);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        assert_eq!(d.screen(),Screen::Editor);
+        edit_raw(&mut decoder,&mut d,&mut shell,0xe053);
+        edit_text(&mut decoder,&mut d,&mut shell,"q");
+        edit_raw(&mut decoder,&mut d,&mut shell,0x3c);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x01);
+        assert_eq!(d.screen(),Screen::FileManager);
+        editor_text_at(11,4,b">");
+        let mut modified=payload;
+        modified[0]=b'q';
+        assert_eq!(shell.open_editor(source).unwrap().buffer().bytes(),&modified);
+        assert_eq!(shell.open_editor(target).unwrap().buffer().bytes(),&payload);
+        let rows4=[("keep",4),(source,512),("Occupied",1),(target,512)];
+        let before=editor_vga();
+        edit_raw(&mut decoder,&mut d,&mut shell,0x40); // F6
+        file_name_frame(&d,&rows4,Some(1),"Rename",source,"",None,b"12:34:56");
+        for data in [0x2a,0x1e,0x9e,0xaa] {
+            if let Some(key)=decoder.decode(0,data) {route(key,&mut d,&mut shell);}
+        }
+        edit_text(&mut decoder,&mut d,&mut shell,&source[1..]);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        file_name_frame(&d,&rows4,Some(1),"Rename",source,"Abcdefghijklmnopqrstuvwx",Some("Already exists"),b"12:34:56");
+        edit_raw(&mut decoder,&mut d,&mut shell,0x01);
+        assert_eq!(editor_vga(),before);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x40);
+        edit_text(&mut decoder,&mut d,&mut shell,"occupied");
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        file_name_frame(&d,&rows4,Some(1),"Rename",source,"occupied",Some("Already exists"),b"12:34:56");
+        edit_raw(&mut decoder,&mut d,&mut shell,0x01);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x40);
+        edit_text(&mut decoder,&mut d,&mut shell,"renamed.txt");
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        assert_eq!(d.screen(),Screen::FileManager);
+        editor_text_at(11,4,b">");
+        editor_text_at(14,4,b"renamed.txt");
+        assert_eq!(shell.file_list().iter().map(|e|(e.name(),e.bytes())).collect::<alloc::vec::Vec<_>>(),
+                   [("keep",4),("renamed.txt",512),("Occupied",1),(target,512)]);
+        assert!(shell.open_editor(source).unwrap().is_new());
+        assert_eq!(shell.open_editor("renamed.txt").unwrap().buffer().bytes(),&modified);
+        assert_eq!(shell.open_editor(target).unwrap().buffer().bytes(),&payload);
+        assert_eq!(shell.open_editor("occupied").unwrap().buffer().bytes(),b"!");
+        edit_raw(&mut decoder,&mut d,&mut shell,0x01);
+        edit_raw(&mut decoder,&mut d,&mut shell,0xe050);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        edit_text(&mut decoder,&mut d,&mut shell,"history\n");
+        editor_text_at(0,21,b"color 0a");
+        editor_text_at(0,22,b"touch keep");
+        editor_text_at(0,23,b"write keep seed");
+    }
+
+    #[test_case]
+    fn set1_file_manager_copy_rename_full_directory_and_stale_source_are_atomic() {
+        let memory=MemoryStats { regions:0, bytes:0 };
+        let mut d=Desktop::new(memory);
+        let mut shell=Shell::new(memory);
+        let mut decoder=DesktopDecoder::new(0);
+        let names=["a","b","c","d","e","f","g","h","i","j","k","l","m","n","o","p"];
+        for (i,name) in names.iter().enumerate() {
+            let mut session=shell.open_editor(name).unwrap();
+            session.buffer_mut().insert(b'A'+i as u8).unwrap();
+            shell.save_editor(&mut session).unwrap();
+        }
+        let rows: [(&str,usize);16]=core::array::from_fn(|i|(names[i],1));
+        edit_raw(&mut decoder,&mut d,&mut shell,0xe048);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        edit_raw(&mut decoder,&mut d,&mut shell,0xe04f);
+        let before=editor_vga();
+        edit_raw(&mut decoder,&mut d,&mut shell,0x3f);
+        edit_text(&mut decoder,&mut d,&mut shell,"spare");
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        file_name_frame(&d,&rows,Some(15),"Copy","p","spare",Some("Directory full"),b"--:--:--");
+        assert_eq!(shell.file_list().total_bytes(),16);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x01);
+        assert_eq!(editor_vga(),before);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x40);
+        edit_text(&mut decoder,&mut d,&mut shell,"spare");
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        assert_eq!(d.screen(),Screen::FileManager);
+        editor_text_at(11,18,b">");
+        editor_text_at(14,18,b"spare");
+        assert_eq!(shell.file_list().get(15).map(|e|(e.name(),e.bytes())),Some(("spare",1)));
+        assert!(shell.open_editor("p").unwrap().is_new());
+        assert_eq!(shell.open_editor("spare").unwrap().buffer().bytes(),b"P");
+        for (i,name) in names[..15].iter().enumerate() {
+            assert_eq!(shell.open_editor(name).unwrap().buffer().bytes(),&[b'A'+i as u8]);
+        }
+        // Test a missing captured source, by synchronous out-of-band mutation
+        // through the same Shell (production is single-owner, not concurrent).
+        edit_raw(&mut decoder,&mut d,&mut shell,0x3f);
+        edit_text(&mut decoder,&mut d,&mut shell,"newcopy");
+        for ch in "del spare\n".chars() {shell.on_char(ch);}
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        assert_eq!(d.screen(),Screen::FileManager);
+        editor_text_at(14,21,b"Not found");
+        assert!(shell.open_editor("newcopy").unwrap().is_new());
+        assert_eq!(shell.file_list().len(),15);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x01);
+        assert_eq!(d.screen(),Screen::FileManager);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x01);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        edit_raw(&mut decoder,&mut d,&mut shell,0xe04f);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x3f);
+        edit_text(&mut decoder,&mut d,&mut shell,"newcopy");
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        assert_eq!(d.screen(),Screen::FileManager);
+        editor_text_at(11,18,b">");
+        assert_eq!(shell.file_list().get(15).map(|e|(e.name(),e.bytes())),Some(("newcopy",1)));
+        assert_eq!(shell.open_editor("newcopy").unwrap().buffer().bytes(),b"O");
+        assert_eq!(shell.open_editor("o").unwrap().buffer().bytes(),b"O");
     }
 
     #[test_case]

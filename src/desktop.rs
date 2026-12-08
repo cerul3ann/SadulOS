@@ -1058,7 +1058,7 @@ mod tests {
                 overlay(&mut row, 70, b"VGA 80x25");
             } else if y == 24 {
                 attrs.fill(0x30);
-                overlay(&mut row, 1, b"Up/Down Home/End  Enter Open  F2 New  Esc Menu");
+                overlay(&mut row, 1, b"Up/Down Home/End  Enter Open  F2 New  F5 Copy  F6 Rename  Esc Menu");
             }
             if (2..=23).contains(&y) { attrs[71] = 0x00; }
             if y == 23 { attrs[10..72].fill(0x00); }

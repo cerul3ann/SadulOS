@@ -1,5 +1,5 @@
 //! The file list is drawn only by the desktop through its shared VGA frame.
-use super::FileList;
+use super::{FileList, NameOperation};
 use crate::desktop::field;
 use crate::vga_buffer::{ColorCode, Frame};
 
@@ -24,15 +24,34 @@ pub(crate) fn draw_file_manager(f: &mut Frame<'_>, list: &FileList, error: Optio
     field(f, 13, 19, face, format_args!("Files {}/16", list.len()));
     field(f, 51, 19, face, format_args!("Bytes {}/8192", list.total_bytes()));
     if let Some(dialog) = &list.dialog {
-        f.text(13, 20, "New name:", face);
-        f.fill(24, 20, 25, 1, b' ', cyan);
-        f.text(24, 20, dialog.text(), cyan);
-        f.cell(24 + dialog.len, 20, b'_', face);
+        let (start, footer) = match &dialog.operation {
+            NameOperation::New => {
+                f.text(13, 20, "New name:", face);
+                (24, "Enter  Create    Backspace  Erase    Esc  Cancel")
+            }
+            NameOperation::Copy(source) => {
+                // Both names can occupy all 24 bytes, with one additional
+                // cursor cell in the editable destination, inside the frame.
+                f.text(11, 20, "Copy", face);
+                f.text(18, 20, source.as_str(), face);
+                f.text(42, 20, "->", face);
+                (44, "Enter  Copy    Backspace  Erase    Esc  Cancel")
+            }
+            NameOperation::Rename(source) => {
+                f.text(11, 20, "Rename", face);
+                f.text(18, 20, source.as_str(), face);
+                f.text(42, 20, "->", face);
+                (44, "Enter  Rename    Backspace  Erase    Esc  Cancel")
+            }
+        };
+        f.fill(start, 20, 25, 1, b' ', cyan);
+        f.text(start, 20, dialog.text(), cyan);
+        f.cell(start + dialog.len, 20, b'_', face);
         if let Some(message) = dialog.error { f.text(14, 21, message, face); }
-        f.text(1, 24, "Enter  Create    Backspace  Erase    Esc  Cancel", cyan);
+        f.text(1, 24, footer, cyan);
     } else {
         if let Some(message) = error { f.text(14, 20, message, face); }
         // Advertise only implemented actions.
-        f.text(1, 24, "Up/Down Home/End  Enter Open  F2 New  Esc Menu", cyan);
+        f.text(1, 24, "Up/Down Home/End  Enter Open  F2 New  F5 Copy  F6 Rename  Esc Menu", cyan);
     }
 }

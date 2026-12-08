@@ -19,11 +19,16 @@ impl Entry {
 /// Events borrow the Shell only during submission, never across input events.
 pub(crate) enum SelectionKey<'a> {
     Up, Down, Home, End,
-    New, Insert(u8), Backspace, Cancel, Submit(&'a mut Shell),
+    New, Copy, Rename, Insert(u8), Backspace, Cancel, Submit(&'a mut Shell),
 }
 
 const NAME_LIMIT: usize = 24;
+
+#[derive(Clone, Copy)]
+enum NameOperation { New, Copy(Name), Rename(Name) }
+
 struct NameDialog {
+    operation: NameOperation,
     bytes: [u8; NAME_LIMIT],
     len: usize,
     overflow: bool,
@@ -31,8 +36,8 @@ struct NameDialog {
 }
 
 impl NameDialog {
-    fn new() -> Self {
-        Self { bytes: [0; NAME_LIMIT], len: 0, overflow: false, error: None }
+    fn new(operation: NameOperation) -> Self {
+        Self { operation, bytes: [0; NAME_LIMIT], len: 0, overflow: false, error: None }
     }
 
     fn text(&self) -> &str {
@@ -73,7 +78,11 @@ impl NameDialog {
             return None;
         }
         match Name::parse(self.text()).and_then(|name| {
-            shell.create_file(name)?;
+            match self.operation {
+                NameOperation::New => shell.create_file(name)?,
+                NameOperation::Copy(source) => shell.copy_file(source, name)?,
+                NameOperation::Rename(source) => shell.rename_file(source, name)?,
+            }
             Ok(name)
         }) {
             Ok(name) => Some(name),
@@ -156,8 +165,16 @@ impl FileList {
                 _ => false,
             };
         }
-        if matches!(key, SelectionKey::New) {
-            self.dialog = Some(NameDialog::new());
+        // Capture the actual selected name once. The modal ignores all
+        // navigation and competing operation keys until submit or cancel.
+        let operation = match key {
+            SelectionKey::New => Some(NameOperation::New),
+            SelectionKey::Copy => self.selected_name().map(NameOperation::Copy),
+            SelectionKey::Rename => self.selected_name().map(NameOperation::Rename),
+            _ => None,
+        };
+        if let Some(operation) = operation {
+            self.dialog = Some(NameDialog::new(operation));
             return true;
         }
 
