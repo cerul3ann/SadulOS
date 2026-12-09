@@ -213,6 +213,10 @@ impl Shell {
         self.files.rename(source.as_str(), destination.as_str())
     }
 
+    pub(crate) fn delete_file(&mut self, name: crate::ramfs::Name) -> Result<(), crate::ramfs::Error> {
+        self.files.delete(name.as_str())
+    }
+
     /// Snapshot only the metadata of the same RAMFS used by terminal commands.
     pub(crate) fn file_list(&self) -> crate::file_manager::FileList {
         crate::file_manager::FileList::from_ramfs(&self.files)

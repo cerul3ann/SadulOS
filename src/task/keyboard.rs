@@ -282,6 +282,7 @@ fn route(key: DecodedKey, desktop: &mut Desktop, shell: &mut Shell) {
                 RawKey(KeyCode::F2) => SelectionKey::New,
                 RawKey(KeyCode::F5) => SelectionKey::Copy,
                 RawKey(KeyCode::F6) => SelectionKey::Rename,
+                RawKey(KeyCode::F8) => SelectionKey::Delete,
                 Unicode('\x08') | RawKey(KeyCode::Backspace) => SelectionKey::Backspace,
                 Unicode('\n' | '\r') => {
                     if !desktop.file_manager_input(SelectionKey::Submit(shell)) {
@@ -289,8 +290,8 @@ fn route(key: DecodedKey, desktop: &mut Desktop, shell: &mut Shell) {
                     }
                     return;
                 }
-                Unicode(ch @ ' '..='~') => SelectionKey::Insert(ch as u8),
-                _ => return, // Other file operations are connected by later cards.
+                Unicode(ch @ ' '..='~') => SelectionKey::Insert(ch as u8, shell),
+                _ => return,
             };
             desktop.file_manager_input(action);
         }
@@ -457,11 +458,17 @@ mod tests {
         edit_raw(&mut decoder, &mut d, &mut shell, 0xe050);
         editor_text_at(11, 4, b">");
         let selected = editor_vga();
-        for scancode in [0xe050, 0xe04f, 0x42, 0x2d] {
+        for scancode in [0xe050, 0xe04f, 0x2d] {
             edit_raw(&mut decoder, &mut d, &mut shell, scancode);
             assert_eq!(d.screen(), Screen::FileManager);
             assert_eq!(editor_vga(), selected);
         }
+        edit_raw(&mut decoder, &mut d, &mut shell, 0x42);
+        editor_text_at(13, 20, b"alpha");
+        editor_text_at(39, 20, b"Delete? Y/N");
+        edit_raw(&mut decoder, &mut d, &mut shell, 0x01);
+        assert_eq!(d.screen(), Screen::FileManager);
+        assert_eq!(editor_vga(), selected);
         for (code, label) in [(0x3f, b"Copy".as_slice()), (0x40, b"Rename".as_slice())] {
             edit_raw(&mut decoder, &mut d, &mut shell, code);
             editor_text_at(11, 20, label);
@@ -1779,5 +1786,155 @@ mod editor_regression_tests {
         edit_text(&mut decoder, &mut desktop, &mut shell, "dir\n");
         editor_text_at(0,22,b"renamed  130 bytes");
         editor_text_at(0,23,b"Files: 1  Bytes: 130");
+    }
+
+    fn file_delete_frame(d: &Desktop, base: &[u16;2000], name: &str, error: Option<&str>, clock: &[u8;8]) {
+        assert_eq!(d.screen(), Screen::FileManager);
+        let mut expected = *base;
+        let put = |cells: &mut [u16;2000], x: usize, y: usize, text: &[u8], attr: u8| {
+            for (i,&byte) in text.iter().enumerate() { cells[y*80+x+i]=u16::from_le_bytes([byte,attr]); }
+        };
+        put(&mut expected,56,0,clock,0x70);
+        put(&mut expected,13,20,name.as_bytes(),0x70);
+        put(&mut expected,39,20,b"Delete? Y/N",0x70);
+        if let Some(message)=error {put(&mut expected,14,21,message.as_bytes(),0x70);}
+        expected[24*80..].fill(0x3020);
+        put(&mut expected,1,24,b"Y Delete    N/Esc Cancel",0x30);
+        let actual=editor_vga();
+        for i in 0..2000 {
+            assert_eq!(actual[i],expected[i],"file delete dialog cell {}",i);
+        }
+    }
+
+    #[test_case]
+    fn set1_file_manager_delete_modal_exact_cancel_and_selection_after_each_removal() {
+        let memory=MemoryStats { regions:0, bytes:0 };
+        let mut d=Desktop::new(memory);
+        let mut shell=Shell::new(memory);
+        let mut decoder=DesktopDecoder::new(0);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        edit_text(&mut decoder,&mut d,&mut shell,"color 0a\necho seed\n");
+        let canonical="MixedCaseAbcdefghijk1234";
+        assert_eq!(canonical.len(),24);
+        for (name, byte) in [("first",b'A'),(canonical,b'B'),("third",b'C'),("last",b'D')] {
+            let mut session=shell.open_editor(name).unwrap();
+            session.buffer_mut().insert(byte).unwrap();
+            shell.save_editor(&mut session).unwrap();
+        }
+        edit_raw(&mut decoder,&mut d,&mut shell,0x01);
+        edit_raw(&mut decoder,&mut d,&mut shell,0xe048);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        edit_raw(&mut decoder,&mut d,&mut shell,0xe050);
+        let selected=editor_vga();
+        edit_raw(&mut decoder,&mut d,&mut shell,0x42);
+        file_delete_frame(&d,&selected,canonical,None,b"--:--:--");
+        let before=editor_vga();
+        for code in [0x42,0x1c,0xe048,0xe050,0xe047,0xe04f,0x3c,0x3f,0x40,0x2d,0x0e,0x0f] {
+            edit_raw(&mut decoder,&mut d,&mut shell,code);
+            assert_eq!(editor_vga(),before);
+        }
+        d.update_clock(*b"12:34:56");
+        file_delete_frame(&d,&selected,canonical,None,b"12:34:56");
+        edit_text(&mut decoder,&mut d,&mut shell,"n");
+        let mut updated=selected;
+        for (i,&b) in b"12:34:56".iter().enumerate(){updated[56+i]=u16::from_le_bytes([b,0x70]);}
+        assert_eq!(editor_vga(),updated);
+        for code in [0x31,0x01] {
+            edit_raw(&mut decoder,&mut d,&mut shell,0x42);
+            if code==0x31 {
+                for b in [0x2a,0x31,0xb1,0xaa] {if let Some(k)=decoder.decode(0,b){route(k,&mut d,&mut shell);}}
+            } else {edit_raw(&mut decoder,&mut d,&mut shell,code);}
+            assert_eq!(editor_vga(),updated);
+        }
+        assert_eq!(shell.file_list().len(),4);
+        for (name, byte) in [("first",b'A'),(canonical,b'B'),("third",b'C'),("last",b'D')] {
+            assert_eq!(shell.open_editor(name).unwrap().buffer().bytes(),&[byte]);
+        }
+        edit_raw(&mut decoder,&mut d,&mut shell,0x42);
+        for b in [0x2a,0x15,0x95,0xaa] {if let Some(k)=decoder.decode(0,b){route(k,&mut d,&mut shell);}}
+        assert_eq!(shell.file_list().iter().map(|e|e.name()).collect::<alloc::vec::Vec<_>>(),["first","third","last"]);
+        editor_text_at(11,4,b">");
+        editor_text_at(14,4,b"third");
+        let after=editor_vga();
+        edit_text(&mut decoder,&mut d,&mut shell,"yy");
+        assert_eq!(editor_vga(),after);
+        assert!(shell.open_existing_editor(crate::ramfs::Name::parse(canonical).unwrap()).is_err());
+        edit_raw(&mut decoder,&mut d,&mut shell,0xe047);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x42);
+        edit_text(&mut decoder,&mut d,&mut shell,"y");
+        editor_text_at(11,3,b">");
+        editor_text_at(14,3,b"third");
+        assert_eq!(shell.open_editor("third").unwrap().buffer().bytes(),b"C");
+        assert_eq!(shell.open_editor("last").unwrap().buffer().bytes(),b"D");
+        edit_raw(&mut decoder,&mut d,&mut shell,0xe04f);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x42);
+        edit_text(&mut decoder,&mut d,&mut shell,"y");
+        editor_text_at(11,3,b">");
+        editor_text_at(14,3,b"third");
+        edit_raw(&mut decoder,&mut d,&mut shell,0x42);
+        edit_text(&mut decoder,&mut d,&mut shell,"y");
+        assert_eq!(shell.file_list().len(),0);
+        editor_text_at(14,3,b"No files. F2 New");
+        let empty=editor_vga();
+        edit_raw(&mut decoder,&mut d,&mut shell,0x42);
+        edit_text(&mut decoder,&mut d,&mut shell,"y");
+        assert_eq!(editor_vga(),empty);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x3c);
+        edit_text(&mut decoder,&mut d,&mut shell,"new\n");
+        editor_text_at(11,3,b">");
+        assert_eq!(shell.file_list().len(),1);
+        assert_eq!(shell.file_list().get(0).unwrap().name(),"new");
+        edit_raw(&mut decoder,&mut d,&mut shell,0x01);
+        edit_raw(&mut decoder,&mut d,&mut shell,0xe050);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        edit_text(&mut decoder,&mut d,&mut shell,"history\n");
+        editor_text_at(0,22,b"color 0a");
+        editor_text_at(0,23,b"echo seed");
+    }
+
+    #[test_case]
+    fn set1_file_manager_delete_full_directory_and_stale_captured_name() {
+        let memory=MemoryStats { regions:0, bytes:0 };
+        let mut d=Desktop::new(memory);
+        let mut shell=Shell::new(memory);
+        let mut decoder=DesktopDecoder::new(0);
+        let names=["a","b","c","d","e","f","g","h","i","j","k","l","m","n","o","p"];
+        for (i,name) in names.iter().enumerate() {
+            let mut session=shell.open_editor(name).unwrap();
+            session.buffer_mut().insert(b'A'+i as u8).unwrap();
+            shell.save_editor(&mut session).unwrap();
+        }
+        edit_raw(&mut decoder,&mut d,&mut shell,0xe048);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        edit_raw(&mut decoder,&mut d,&mut shell,0xe050);
+        let original=editor_vga();
+        edit_raw(&mut decoder,&mut d,&mut shell,0x42);
+        file_delete_frame(&d,&original,"b",None,b"--:--:--");
+        // Controlled same-Shell change after capturing b: no real second
+        // task can modify the catalogue during this modal. Exercise the
+        // missing-name error, rather than mistakenly deleting by its index.
+        for ch in "del b\n".chars() {let _=shell.on_char(ch);}
+        edit_text(&mut decoder,&mut d,&mut shell,"y");
+        file_delete_frame(&d,&original,"b",Some("Not found"),b"--:--:--");
+        assert_eq!(shell.file_list().len(),15);
+        for (i,name) in names.iter().enumerate().filter(|(i,_)|*i!=1) {
+            assert_eq!(shell.open_editor(name).unwrap().buffer().bytes(),&[b'A'+i as u8]);
+        }
+        edit_raw(&mut decoder,&mut d,&mut shell,0x01);
+        assert_eq!(editor_vga(),original);
+        // Reenter the list from menu to refresh stale metadata and fill it.
+        edit_raw(&mut decoder,&mut d,&mut shell,0x01);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x1c);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x3c);
+        edit_text(&mut decoder,&mut d,&mut shell,"new\n");
+        assert_eq!(shell.file_list().len(),16);
+        editor_text_at(11,18,b">");
+        edit_raw(&mut decoder,&mut d,&mut shell,0xe047);
+        edit_raw(&mut decoder,&mut d,&mut shell,0x42);
+        edit_text(&mut decoder,&mut d,&mut shell,"y");
+        assert_eq!(shell.file_list().len(),15);
+        assert_eq!(shell.file_list().get(0).unwrap().name(),"c");
+        editor_text_at(11,3,b">");
+        assert_eq!(shell.open_editor("c").unwrap().buffer().bytes(),b"C");
     }
 }

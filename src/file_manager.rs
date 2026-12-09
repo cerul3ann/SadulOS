@@ -19,7 +19,8 @@ impl Entry {
 /// Events borrow the Shell only during submission, never across input events.
 pub(crate) enum SelectionKey<'a> {
     Up, Down, Home, End,
-    New, Copy, Rename, Insert(u8), Backspace, Cancel, Submit(&'a mut Shell),
+    New, Copy, Rename, Delete,
+    Insert(u8, &'a mut Shell), Backspace, Cancel, Submit(&'a mut Shell),
 }
 
 const NAME_LIMIT: usize = 24;
@@ -94,12 +95,23 @@ impl NameDialog {
     }
 }
 
+struct DeleteDialog {
+    name: Name,
+    old_index: usize,
+    error: Option<&'static str>,
+}
+
+enum Dialog {
+    Name(NameDialog),
+    Delete(DeleteDialog),
+}
+
 pub(crate) struct FileList {
     entries: [Option<Entry>; FILE_LIMIT],
     len: usize,
     total_bytes: usize,
     selected: Option<usize>,
-    dialog: Option<NameDialog>,
+    dialog: Option<Dialog>,
 }
 
 impl FileList {
@@ -147,12 +159,13 @@ impl FileList {
     /// This preserves the existing desktop's synchronous input/redraw path.
     pub(crate) fn navigate(&mut self, key: SelectionKey<'_>) -> bool {
         if let Some(dialog) = &mut self.dialog {
-            return match key {
-                SelectionKey::Cancel => {
+            return match (dialog, key) {
+                (_, SelectionKey::Cancel) |
+                (Dialog::Delete(_), SelectionKey::Insert(b'n' | b'N', _)) => {
                     self.dialog = None;
                     true
                 }
-                SelectionKey::Submit(shell) => {
+                (Dialog::Name(dialog), SelectionKey::Submit(shell)) => {
                     if let Some(name) = dialog.submit(shell) {
                         let mut refreshed = shell.file_list();
                         refreshed.select_name(name);
@@ -160,10 +173,33 @@ impl FileList {
                     }
                     true
                 }
-                SelectionKey::Insert(byte) => dialog.insert(byte),
-                SelectionKey::Backspace => dialog.backspace(),
+                (Dialog::Name(dialog), SelectionKey::Insert(byte, _)) => dialog.insert(byte),
+                (Dialog::Name(dialog), SelectionKey::Backspace) => dialog.backspace(),
+                (Dialog::Delete(dialog), SelectionKey::Insert(b'y' | b'Y', shell)) => {
+                    // Delete only the captured name, never whichever file
+                    // happens to occupy its old row. No second operation
+                    // can run for the same key event after the modal closes.
+                    match shell.delete_file(dialog.name) {
+                        Ok(()) => {
+                            let mut refreshed = shell.file_list();
+                            refreshed.selected = if refreshed.len == 0 { None }
+                                else { Some(dialog.old_index.min(refreshed.len - 1)) };
+                            *self = refreshed;
+                        }
+                        Err(error) => dialog.error = Some(error.message()),
+                    }
+                    true
+                }
+                (Dialog::Delete(_), SelectionKey::Submit(_)) => true,
                 _ => false,
             };
+        }
+        if matches!(key, SelectionKey::Delete) {
+            if let (Some(name), Some(old_index)) = (self.selected_name(), self.selected) {
+                self.dialog = Some(Dialog::Delete(DeleteDialog { name, old_index, error: None }));
+                return true;
+            }
+            return false;
         }
         // Capture the actual selected name once. The modal ignores all
         // navigation and competing operation keys until submit or cancel.
@@ -174,7 +210,7 @@ impl FileList {
             _ => None,
         };
         if let Some(operation) = operation {
-            self.dialog = Some(NameDialog::new(operation));
+            self.dialog = Some(Dialog::Name(NameDialog::new(operation)));
             return true;
         }
 

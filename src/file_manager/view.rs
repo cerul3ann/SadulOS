@@ -1,5 +1,5 @@
 //! The file list is drawn only by the desktop through its shared VGA frame.
-use super::{FileList, NameOperation};
+use super::{Dialog, FileList, NameOperation};
 use crate::desktop::field;
 use crate::vga_buffer::{ColorCode, Frame};
 
@@ -23,7 +23,7 @@ pub(crate) fn draw_file_manager(f: &mut Frame<'_>, list: &FileList, error: Optio
     if list.len() == 0 { f.text(14, 3, "No files. F2 New", face); }
     field(f, 13, 19, face, format_args!("Files {}/16", list.len()));
     field(f, 51, 19, face, format_args!("Bytes {}/8192", list.total_bytes()));
-    if let Some(dialog) = &list.dialog {
+    if let Some(Dialog::Name(dialog)) = &list.dialog {
         let (start, footer) = match &dialog.operation {
             NameOperation::New => {
                 f.text(13, 20, "New name:", face);
@@ -49,9 +49,14 @@ pub(crate) fn draw_file_manager(f: &mut Frame<'_>, list: &FileList, error: Optio
         f.cell(start + dialog.len, 20, b'_', face);
         if let Some(message) = dialog.error { f.text(14, 21, message, face); }
         f.text(1, 24, footer, cyan);
+    } else if let Some(Dialog::Delete(dialog)) = &list.dialog {
+        f.text(13, 20, dialog.name.as_str(), face);
+        f.text(39, 20, "Delete? Y/N", face);
+        if let Some(message) = dialog.error { f.text(14, 21, message, face); }
+        f.text(1, 24, "Y Delete    N/Esc Cancel", cyan);
     } else {
         if let Some(message) = error { f.text(14, 20, message, face); }
         // Advertise only implemented actions.
-        f.text(1, 24, "Up/Down Home/End  Enter Open  F2 New  F5 Copy  F6 Rename  Esc Menu", cyan);
+        f.text(1, 24, "Up/Down Home/End  Enter Open  F2 New  F5 Copy  F6 Rename  F8 Delete  Esc Menu", cyan);
     }
 }

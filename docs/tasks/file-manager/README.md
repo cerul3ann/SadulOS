@@ -51,7 +51,7 @@
 | [OS-72 · Открывать выбранный файл в редакторе](OS-72_FILE_EDITOR.md) | OS-71 | DONE | [Протокол](CHECKS.md#os-72) |
 | [OS-73 · Создавать файл по F2](OS-73_FILE_CREATE.md) | OS-72 | DONE | [Протокол](CHECKS.md#os-73) |
 | [OS-74 · Добавить копирование и переименование](OS-74_FILE_COPY_RENAME.md) | OS-73 | DONE | [Протокол](CHECKS.md#os-74) |
-| [OS-75 · Удалять файл с подтверждением](OS-75_FILE_DELETE.md) | OS-74 | TODO | — |
+| [OS-75 · Удалять файл с подтверждением](OS-75_FILE_DELETE.md) | OS-74 | DONE | [Протокол](CHECKS.md#os-75) |
 | [OS-76 · Проверить совместную работу приложений](OS-76_FILE_MANAGER_REGRESSION.md) | OS-75 | TODO | — |
 | [OS-77 · Выпустить SadulOS с файловым менеджером](OS-77_FILE_MANAGER_RELEASE.md) | OS-76 | TODO | — |
 
