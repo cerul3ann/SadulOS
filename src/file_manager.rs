@@ -235,3 +235,59 @@ impl FileList {
         self.entries[..self.len].iter().flatten()
     }
 }
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+    use crate::ramfs::Error;
+
+    #[test_case]
+    fn file_manager_regression_owned_snapshots_across_full_catalogue_reuse() {
+        let mut files=RamFs::new();
+        let empty=FileList::from_ramfs(&files);
+        assert!(empty.iter().next().is_none());
+        assert_eq!((empty.len(),empty.total_bytes(),empty.selected()),(0,0,None));
+        let canonical="MixedCaseAbcdefghijk1234";
+        assert_eq!(canonical.len(),24);
+        files.touch(canonical).unwrap();
+        let payload=alloc::string::String::from_utf8(alloc::vec![b'a';512]).unwrap();
+        files.write(canonical,&payload).unwrap();
+        for i in 1..16 {
+            let name=alloc::format!("f{:02}",i);
+            files.touch(&name).unwrap();
+            files.write(&name,"b").unwrap();
+        }
+        let mut old=FileList::from_ramfs(&files);
+        old.select_name(Name::parse("f08").unwrap());
+        assert_eq!((old.len(),old.total_bytes(),old.selected()),(16,527,Some(8)));
+        assert_eq!(old.get(0).map(|e|(e.name(),e.bytes())),Some((canonical,512)));
+        assert_eq!(files.touch("extra"),Err(Error::Full));
+        assert_eq!(files.copy(canonical,"extra"),Err(Error::Full));
+        assert_eq!(files.rename(canonical,"F08"),Err(Error::AlreadyExists));
+        assert_eq!(files.read(canonical).unwrap(),payload);
+        assert_eq!(files.read("f08"),Ok("b"));
+        files.delete("f08").unwrap();
+        files.copy(canonical,"extra").unwrap();
+        files.rename(canonical,"renamed").unwrap();
+        files.write("renamed","short").unwrap();
+        let mut fresh=FileList::from_ramfs(&files);
+        assert_eq!((fresh.len(),fresh.total_bytes(),fresh.selected()),(16,531,Some(0)));
+        assert_eq!(fresh.get(0).map(|e|(e.name(),e.bytes())),Some(("renamed",5)));
+        assert_eq!(fresh.get(8).map(|e|(e.name(),e.bytes())),Some(("f09",1)));
+        assert_eq!(fresh.get(15).map(|e|(e.name(),e.bytes())),Some(("extra",512)));
+        fresh.select_name(Name::parse("EXTRA").unwrap());
+        assert_eq!(fresh.selected(),Some(15));
+        assert_eq!(files.read("extra").unwrap(),payload);
+        assert_eq!(files.read("renamed"),Ok("short"));
+        // Metadata copies remain exact independent of mutation or dropping
+        // the one actual catalogue; neither snapshot owns file contents.
+        drop(files);
+        assert_eq!((empty.len(),empty.selected()),(0,None));
+        assert_eq!((old.len(),old.total_bytes(),old.selected()),(16,527,Some(8)));
+        assert_eq!(old.get(0).map(|e|(e.name(),e.bytes())),Some((canonical,512)));
+        assert_eq!(old.get(8).map(|e|(e.name(),e.bytes())),Some(("f08",1)));
+        assert_eq!(old.get(15).map(|e|(e.name(),e.bytes())),Some(("f15",1)));
+        assert_eq!(fresh.selected_name().unwrap().as_str(),"extra");
+        assert_eq!(fresh.get(15).unwrap().bytes(),512);
+    }
+}

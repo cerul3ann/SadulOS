@@ -1938,3 +1938,118 @@ mod editor_regression_tests {
         assert_eq!(shell.open_editor("c").unwrap().buffer().bytes(),b"C");
     }
 }
+
+#[cfg(test)]
+mod file_manager_regression_tests {
+    use super::*;
+    use super::tests::{edit_raw, edit_text, editor_vga, editor_text_at};
+
+    fn assert_catalogue(shell:&Shell, expected:&[(&str,&str)]) {
+        let list=shell.file_list();
+        assert_eq!(list.len(),expected.len());
+        assert_eq!(list.total_bytes(),expected.iter().map(|(_,text)|text.len()).sum::<usize>());
+        for (i,(name,text)) in expected.iter().enumerate() {
+            let entry=list.get(i).unwrap();
+            assert_eq!((entry.name(),entry.bytes()),(*name,text.len()));
+            let session=shell.open_existing_editor(crate::ramfs::Name::parse(name).unwrap()).unwrap();
+            assert_eq!(session.name(),*name);
+            assert_eq!(session.buffer().bytes(),text.as_bytes());
+        }
+        assert!(list.get(expected.len()).is_none());
+    }
+
+    fn assert_selected(d:&Desktop,index:usize,name:&str) {
+        assert_eq!(d.screen(),Screen::FileManager);
+        let frame=editor_vga();
+        for row in 3..19 {
+            assert_eq!(frame[row*80+11] as u8,if row==3+index{b'>'}else{b' '});
+        }
+        assert_eq!(frame[(3+index)*80+11]>>8,0x30);
+        editor_text_at(14,3+index,name.as_bytes());
+    }
+
+    #[test_case]
+    fn file_manager_regression_twenty_set1_full_lifecycles_one_shell_and_history() {
+        let memory=MemoryStats { regions:0, bytes:0 };
+        let mut d=Desktop::new(memory);
+        let mut s=Shell::new(memory);
+        let mut decoder=DesktopDecoder::new(0);
+        edit_raw(&mut decoder,&mut d,&mut s,0x1c);
+        edit_text(&mut decoder,&mut d,&mut s,"color 0a\ntouch keep\nwrite keep sentinel\n");
+        edit_raw(&mut decoder,&mut d,&mut s,0x01);
+        edit_raw(&mut decoder,&mut d,&mut s,0xe048);
+        edit_raw(&mut decoder,&mut d,&mut s,0x1c);
+        assert_selected(&d,0,"keep");
+        let initial=editor_vga();
+        for i in 0..20 {
+            let text=alloc::format!("cycle{:02}",i);
+            let modified=alloc::format!("{}x",text);
+            // Create then save the actual content via the same File Manager
+            // and existing Editor; the create-Enter must not open it itself.
+            edit_raw(&mut decoder,&mut d,&mut s,0x3c);
+            edit_text(&mut decoder,&mut d,&mut s,"source\n");
+            assert_selected(&d,1,"source");
+            assert_catalogue(&s,&[("keep","sentinel"),("source","")]);
+            edit_raw(&mut decoder,&mut d,&mut s,0x1c);
+            assert_eq!(d.screen(),Screen::Editor);
+            edit_text(&mut decoder,&mut d,&mut s,&text);
+            edit_raw(&mut decoder,&mut d,&mut s,0x3c);
+            editor_text_at(8,17,b"SAVED");
+            edit_raw(&mut decoder,&mut d,&mut s,0x01);
+            assert_selected(&d,1,"source");
+            assert_catalogue(&s,&[("keep","sentinel"),("source",&text)]);
+            edit_raw(&mut decoder,&mut d,&mut s,0x3f);
+            edit_text(&mut decoder,&mut d,&mut s,"copy\n");
+            assert_selected(&d,2,"copy");
+            assert_catalogue(&s,&[("keep","sentinel"),("source",&text),("copy",&text)]);
+            edit_raw(&mut decoder,&mut d,&mut s,0xe048);
+            edit_raw(&mut decoder,&mut d,&mut s,0x1c);
+            edit_raw(&mut decoder,&mut d,&mut s,0xe04f);
+            edit_text(&mut decoder,&mut d,&mut s,"x");
+            edit_raw(&mut decoder,&mut d,&mut s,0x3c);
+            edit_raw(&mut decoder,&mut d,&mut s,0x01);
+            assert_selected(&d,1,"source");
+            assert_catalogue(&s,&[("keep","sentinel"),("source",&modified),("copy",&text)]);
+            edit_raw(&mut decoder,&mut d,&mut s,0xe050);
+            edit_raw(&mut decoder,&mut d,&mut s,0x40);
+            edit_text(&mut decoder,&mut d,&mut s,"renamed\n");
+            assert_selected(&d,2,"renamed");
+            assert_catalogue(&s,&[("keep","sentinel"),("source",&modified),("renamed",&text)]);
+            let before=editor_vga();
+            // Cancel a deletion every cycle and verify all words/contents.
+            edit_raw(&mut decoder,&mut d,&mut s,0x42);
+            edit_text(&mut decoder,&mut d,&mut s,"n");
+            assert_eq!(editor_vga(),before);
+            assert_catalogue(&s,&[("keep","sentinel"),("source",&modified),("renamed",&text)]);
+            edit_raw(&mut decoder,&mut d,&mut s,0xe048);
+            edit_raw(&mut decoder,&mut d,&mut s,0x42);
+            edit_text(&mut decoder,&mut d,&mut s,"y");
+            assert_selected(&d,1,"renamed");
+            assert_catalogue(&s,&[("keep","sentinel"),("renamed",&text)]);
+            edit_text(&mut decoder,&mut d,&mut s,"yy");
+            assert_catalogue(&s,&[("keep","sentinel"),("renamed",&text)]);
+            edit_raw(&mut decoder,&mut d,&mut s,0x42);
+            edit_text(&mut decoder,&mut d,&mut s,"y");
+            assert_selected(&d,0,"keep");
+            assert_catalogue(&s,&[("keep","sentinel")]);
+            // Stale status, field, cursor or marker must never survive.
+            assert_eq!(editor_vga(),initial);
+        }
+        edit_raw(&mut decoder,&mut d,&mut s,0x01);
+        edit_raw(&mut decoder,&mut d,&mut s,0xe050);
+        edit_raw(&mut decoder,&mut d,&mut s,0x1c);
+        assert_eq!(d.screen(),Screen::Terminal);
+        let frame=editor_vga();
+        assert_eq!(frame[24*80+5]>>8,0x0a);
+        edit_text(&mut decoder,&mut d,&mut s,"history\n");
+        editor_text_at(0,21,b"color 0a");
+        editor_text_at(0,22,b"touch keep");
+        editor_text_at(0,23,b"write keep sentinel");
+        edit_text(&mut decoder,&mut d,&mut s,"dir\n");
+        editor_text_at(0,22,b"keep  8 bytes");
+        editor_text_at(0,23,b"Files: 1  Bytes: 8");
+        edit_text(&mut decoder,&mut d,&mut s,"type keep\n");
+        editor_text_at(0,23,b"sentinel");
+        editor_text_at(0,24,b"os> ");
+    }
+}
