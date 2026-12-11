@@ -2,10 +2,110 @@
 
 **x86_64 · BIOS · VGA 80×25 · QEMU**
 
-Ядро загружается с дискового образа и работает без стандартной библиотеки Rust. Рабочий стол актуального выпуска предлагает Terminal, Calculator, System Info и Task Manager; текстовый Editor открывается из Terminal. В консоли можно проследить путь нажатия клавиши до команды и посмотреть, как объём ОЗУ виртуальной машины влияет на карту памяти.
+Ядро загружается с дискового образа и работает без стандартной библиотеки Rust. Рабочий стол актуального выпуска предлагает Terminal, Calculator, System Info, Task Manager и File Manager; один текстовый Editor открывается из Terminal или File Manager. В консоли можно проследить путь нажатия клавиши до команды и посмотреть, как объём ОЗУ виртуальной машины влияет на карту памяти.
 
-[Рабочий стол и сценарий показа](docs/tasks/desktop/README.md) · [Протокол испытаний](docs/tasks/desktop/CHECKS.md) · [Архитектура первого этапа](docs/tasks/KERNEL_BASELINE.md) · [Задачи прежней консоли](docs/tasks/README.md)
+[Исторический рабочий стол и сценарий показа](docs/tasks/desktop/README.md) · [Протокол испытаний](docs/tasks/desktop/CHECKS.md) · [Архитектура первого этапа](docs/tasks/KERNEL_BASELINE.md) · [Задачи прежней консоли](docs/tasks/README.md)
 
+
+## Выпуск OS-77: файловый менеджер
+
+Актуальный локальный выпуск этапа 7. Пять пунктов меню в порядке **Terminal, Calculator, System Info, Task Manager, File Manager**. Editor открывается из Terminal командой `edit NAME` или по Enter на выбранном файле в File Manager; это одно и то же окно редактирования на одной RAMFS, не отдельное приложение меню или задача. Исправление клавиатурной очереди [FIX-IRQ1](docs/tasks/runtime/CHECKS.md#fix-irq1) входит в актуальный образ.
+
+### Запуск OS-77 без сборки
+
+Откройте **новый PowerShell** на подготовленном ПК. Нужен локальный файл `demo/files.bin` и QEMU; Cargo не нужен.
+
+~~~powershell
+Set-Location -LiteralPath 'C:\Users\Sadul\Desktop\my osss\SadulOS'
+. .\env.ps1
+Get-FileHash -LiteralPath '.\demo\files.bin' -Algorithm SHA256
+qemu-system-x86_64 -machine pc -accel tcg -m 128M -drive "format=raw,file=demo/files.bin" -snapshot -nic none
+~~~
+
+Для 256 МиБ измените только `-m 128M` на `-m 256M`. Проверенный файл — **1070080 байт**, SHA256 `6C5139D67D8AF80AF024909EBD78C1ABBA2931AE501CFC50DDB8D57C174D168B`, профиль `qemu-power`, исходники принятого OS-76 `6f1f7b14470cc2b3ef4f09efab48e68a77536b40`. Это SHA исходников сборки, не SHA последующего документационного коммита выпуска. Образ локален, игнорируется Git, восемь предшествующих образов не перезаписывались. [Протокол выпуска](docs/tasks/file-manager/CHECKS.md#os-77) · [Реестр этапа](docs/tasks/file-manager/README.md).
+
+Этот образ предназначен только для изолированной QEMU PC/TCG (i440fx/PIIX4, ACPI). При каждом запуске сохраняйте `-snapshot -nic none`. Команды `reboot` и `shutdown` вводятся **только внутри SadulOS**; default-профиль возвращает Unavailable. Не запускайте образ на физическом ПК.
+
+### Короткий показ OS-77
+
+1. После загрузки выбран Terminal. Нажмите ↑ и Enter: File Manager пуст.
+2. F2 → `hello.txt` → Enter создаёт пустой файл. Enter ещё раз открывает его в Editor. Наберите `Hello SadulOS!` (14 байт), нажмите F2 (SAVED), Esc возвращает выбранный файл в список.
+3. F5 → `copy.txt` → Enter создаёт независимую копию. На выбранной копии F6 → `demo.txt` → Enter переименовывает её.
+4. Home выбирает hello.txt. F8 → N отменяет удаление: остаются оба файла. Снова F8 → Y удаляет только hello.txt; новым выбранным становится demo.txt.
+5. Esc → ↓ → Enter открывает Terminal. Выполните `dir` и `type demo.txt`. Один файл demo.txt, ровно 14 байт; текст Hello SadulOS!
+6. Выполните `ps` дважды с паузой в несколько секунд. ID и имена двух задач совпадают, POLLS у clock растёт. Esc от Terminal → ↑ выделяет File Manager, **↑ ещё раз** — Task Manager, Enter открывает его; R обновляет строки, Esc возвращает выбор. Calculator и System Info остаются в меню.
+
+### Управление File Manager и Editor
+
+| Клавиши в списке | Действие |
+|---|---|
+| ↑ / ↓, Home / End | Выбор с остановкой у края / первая или последняя запись |
+| Enter | Открыть выбранный существующий файл в Editor |
+| F2 | Создать пустой файл: имя → Enter |
+| F5 / F6 | Копировать / переименовать выбранный файл под новым именем |
+| F8 | Подтверждение удаления с полным именем файла, Delete? Y/N |
+| Esc | Меню с сохранённым выбором File Manager |
+
+При входе из меню каталог обновляется, выбран первый файл или None, если пусто. Пустой список принимает F2 и Esc; Enter/F5/F6/F8 не действуют без файла. Создание, копирование и переименование выбирают результат; после удаления выбирается следующая запись на той же позиции, при удалении последней — предыдущая, при пустом каталоге — None. Ввод имени: printable ASCII, максимум 24 байта, Backspace исправляет, Enter подтверждает, Esc отменяет. Лишний 25-й символ отклоняется с Name too long и блокирует Enter: первый Backspace явно отменяет отклонённую попытку, следующие редактируют принятый текст. Совпадающее имя не перезаписывается (в том числе с другим регистром); ошибки отображаются в окне. При подтверждении удаления только Y/y удаляет показанный файл; N/n или Esc отменяет, другие клавиши игнорируются. Повтор Y/y вне диалога не удаляет соседние файлы. Esc обрабатывает один активный уровень за нажатие.
+
+| Клавиши в Editor | Действие |
+|---|---|
+| Печатный ASCII | Вставка символа в текущую позицию |
+| ← → ↑ ↓, Home / End | Навигация; Home/End — начало/конец текущей визуальной строки |
+| Backspace / Delete | Удалить слева / под курсором |
+| F2 | Сохранить в той же RAMFS и остаться в Editor; ошибка не закрывает окно |
+| Esc | Чистый документ закрывается, грязный показывает Discard changes? Y/N |
+| Y / N / Esc в подтверждении | Y отбросить несохранённый черновик и закрыть; N или Esc продолжить, остальные клавиши игнорируются |
+| Enter / Tab | Игнорируются |
+
+При закрытии Editor, открытого из File Manager, возвращается свежий список с выделенным тем же файлом; при `edit NAME` восстанавливается Terminal с одним приглашением и прежней палитрой. GUI-операции не добавляют команды в историю. `edit NAME` отсутствующего файла создаёт черновик NEW; до F2 файл не появляется в RAMFS. File Manager F2 создаёт реальную пустую запись сразу после успешного Enter. F2 в Editor повторно обновляет существующий файл, не создавая дубликат.
+
+### Ограничения и фактические задачи
+
+- Одна плоская RAMFS: не более16 файлов ×512 байт, максимум8192 байта текста; имена1–24 байта, первый символ ASCII-буква или цифра, остальные также `.`, `-`, `_`; поиск без учёта регистра, исходное написание сохраняется. Копии независимы, при полном каталоге создание/копирование нового файла отклоняются, переименование на свободное имя и запись существующего допустимы.
+- Файлы — последовательности печатных ASCII; пробелы сохраняются. Editor показывает 9 строк по64 с EOF после512, визуальные переносы не добавляют CR/LF, 513-й символ отклоняется (Full). Terminal-команда до72 символов, `type` показывает весь текст визуальными строками по80. История до восьми последних непустых отправленных команд кроме `history` сохраняется при переходах, `edit NAME` в Terminal записывается один раз, текст файла — нет. Все данные RAMFS и история уничтожаются при завершении QEMU/гостевом reboot.
+- Две настоящие cooperative Future `desktop` и `clock`, ready slots до100 с коалесцирующими уведомлениями; `ps` и Task Manager показывают свежие снимки из одного реестра реальных задач (ID, NAME, STATE, POLLS), окно до10 строк. POLLS — вызовы Future::poll, а не проценты CPU или PID процессов. Часы обновляются примерно раз в секунду, 19 PIT ticks на интервал; обновление статических окон и диалогов меняет только 8 ячеек верхней панели, Terminal сохраняет ввод/курсор/цвет.
+- VGA 80×25, одна панель, клавиатура PS/2, существующий кооперативный executor, нет вытеснения, остановки задач, отдельного процесса Editor, мыши, сети, дисковой FS/подкаталогов или фоновых записей. Измеренные guest размеры: FileList592 B, EditorBuffer1048 B, EditorSession1080 B, Desktop1192 B, Shell888 B, desktop Future2200 B, clock Future56 B (вложенные размеры не суммировать); heap102400 B, [проверки отображённого стека](docs/tasks/editor/CHECKS.md#os-68) не являются worst-case high-water. Проверено QEMU 128/256 МиБ, не физическое оборудование; произвольная внешняя частота PS/2 без потерь не гарантируется.
+
+### Все 28 команд OS-77
+
+| Группа | Команды |
+|---|---|
+| Базовые | `help`, `echo`, `clear`, `about`, `ticks`, `mem`, `history` |
+| Система | `ver`, `uptime`, `cpu`, `sysinfo`, `date`, `time`, `ps` |
+| Интерфейс | `calc`, `menu`, `color`, `neofetch` |
+| Питание гостя (qemu-power) | `reboot`, `shutdown` |
+| Файлы в RAM | `dir`, `touch`, `write`, `type`, `del`, `rename`, `copy`, `edit` |
+
+`help NAME` открывает отдельную справку. Tab в Terminal дополняет имя команды. Все 28 тем проверены по отдельности, [OS-76](docs/tasks/file-manager/CHECKS.md#os-76) включает 20 циклов операций File Manager/Editor и отдельный reboot в каждой конфигурации памяти.
+
+### Сборка из исходников OS-77 (не нужна для готового образа)
+
+На подготовленном Windows-ПК с уже имеющимися Rust nightly, rust-src, llvm-tools-preview, bootimage, QEMU, Python и заполненным офлайн-кэшем используйте принятые исходники OS-76 либо локальную ветку выпуска `feature/os-77-file-manager-release` с тем же рабочим кодом. Новый отдельный target сохраняет предыдущие сборки и файлы demo.
+
+~~~powershell
+Set-Location -LiteralPath 'C:\Users\Sadul\Desktop\my osss\SadulOS'
+. .\env.ps1
+$env:CARGO_NET_OFFLINE = 'true'
+$env:CARGO_TARGET_DIR = Join-Path (Get-Location) ('target\files-build-' + (Get-Date -Format 'yyyyMMdd-HHmmssfff'))
+if (Test-Path -LiteralPath $env:CARGO_TARGET_DIR) { throw 'Выберите новый путь для сборки' }
+cargo check --offline --locked
+if ($LASTEXITCODE) { throw 'cargo check failed' }
+cargo bootimage
+if ($LASTEXITCODE) { throw 'ordinary build failed' }
+$image = Join-Path $env:CARGO_TARGET_DIR 'x86_64-blog_os\debug\bootimage-blog_os.bin'
+Get-FileHash -LiteralPath $image -Algorithm SHA256
+cargo check --offline --locked --features qemu-power
+if ($LASTEXITCODE) { throw 'qemu-power check failed' }
+cargo bootimage --features qemu-power
+if ($LASTEXITCODE) { throw 'qemu-power build failed' }
+Get-FileHash -LiteralPath $image -Algorithm SHA256
+qemu-system-x86_64 -machine pc -accel tcg -m 128M -drive "format=raw,file=$image" -snapshot -nic none
+~~~
+
+Default: 1067008 байт, SHA256 `685743DB43657CD990E790E04102053DC4E32DC9055729E31CB5153D091C63DC`; power:1070080 байт, SHA выше. Хеш default снимается до следующей сборки в том же target. Полный [изолированный блок двух профилей](#проверка-в-изолированных-вм) в отдельном свежем CARGO_TARGET_DIR: **173/173** тестов в каждом профиле, actual main/guest reboot/shutdown 128/256 и независимая проверка — [CHECKS.md](docs/tasks/file-manager/CHECKS.md#os-77). Не копируйте поверх существующего файла demo. Бинарное совпадение между другими средами сборки не гарантируется.
+
+Следующие разделы — **исторические выпуски OS-69, OS-62 и старше**. Их текст, навигация, команды и SHA относятся только к указанным образам, не к актуальному OS-77; слово «актуальный» ниже обозначает выпуск на момент его публикации. `demo/editor.bin` (с FIX-IRQ1) и `demo/runtime.bin` (без FIX-IRQ1) запускаются отдельно по своим инструкциям и оставлены неизменными.
 
 ## Выпуск OS-69: текстовый редактор
 

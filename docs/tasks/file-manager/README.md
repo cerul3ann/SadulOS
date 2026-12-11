@@ -53,7 +53,7 @@
 | [OS-74 · Добавить копирование и переименование](OS-74_FILE_COPY_RENAME.md) | OS-73 | DONE | [Протокол](CHECKS.md#os-74) |
 | [OS-75 · Удалять файл с подтверждением](OS-75_FILE_DELETE.md) | OS-74 | DONE | [Протокол](CHECKS.md#os-75) |
 | [OS-76 · Проверить совместную работу приложений](OS-76_FILE_MANAGER_REGRESSION.md) | OS-75 | DONE | [Протокол](CHECKS.md#os-76) |
-| [OS-77 · Выпустить SadulOS с файловым менеджером](OS-77_FILE_MANAGER_RELEASE.md) | OS-76 | TODO | — |
+| [OS-77 · Выпустить SadulOS с файловым менеджером](OS-77_FILE_MANAGER_RELEASE.md) | OS-76 | DONE | [Протокол](CHECKS.md#os-77) |
 
 ## Порядок приёмки
 
@@ -70,13 +70,15 @@
 4. Home → F8 → N. Убедиться, что оба файла остались. Повторить F8 → Y для hello.txt.
 5. Esc → ↓ → Enter открывает Terminal. Выполнить dir и type demo.txt. Ожидается один файл, 14 байт, текст Hello SadulOS!
 
-## Запуск после выпуска
+## Запуск выпуска OS-77
 
-После OS-77 выполнить из корня SadulOS в PowerShell:
+Новый PowerShell, готовый локальный образ без сборки:
 
 ~~~powershell
+Set-Location -LiteralPath 'C:\Users\Sadul\Desktop\my osss\SadulOS'
 . .\env.ps1
+Get-FileHash -LiteralPath '.\demo\files.bin' -Algorithm SHA256
 qemu-system-x86_64 -machine pc -accel tcg -m 128M -drive "format=raw,file=demo/files.bin" -snapshot -nic none
 ~~~
 
-Для повторного прогона заменить 128M на 256M. Образ хранится локально.
+Для повторного прогона заменить 128M на 256M. Образ `demo/files.bin`: 1070080 байт, SHA256 `6C5139D67D8AF80AF024909EBD78C1ABBA2931AE501CFC50DDB8D57C174D168B`, профиль qemu-power, SHA исходников OS-76 `6f1f7b14470cc2b3ef4f09efab48e68a77536b40`. Образ локален, Git игнорирует его. [Актуальный выпуск и ограничения](../../../README.md#выпуск-os-77-файловый-менеджер) · [Протокол приёмки](CHECKS.md#os-77).
