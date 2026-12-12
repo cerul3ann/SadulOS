@@ -7,6 +7,8 @@
 [Исторический рабочий стол и сценарий показа](docs/tasks/desktop/README.md) · [Протокол испытаний](docs/tasks/desktop/CHECKS.md) · [Архитектура первого этапа](docs/tasks/KERNEL_BASELINE.md) · [Задачи прежней консоли](docs/tasks/README.md)
 
 
+> **Повторный аудит:** [протокол исправлений](docs/tasks/AUDIT_FIX_CHECKS.md). Готовые образы привязаны к своим исходникам и не обновляются автоматически при изменении кода. Семь архивных образов `demo/baseline.bin`, `demo/kernel.bin`, `demo/desktop.bin`, `demo/desktop-fixed.bin`, `demo/terminal.bin`, `demo/ramfs.bin` и `demo/runtime.bin` созданы до [FIX-IRQ1](docs/tasks/runtime/CHECKS.md#fix-irq1): не содержат исправления блокировки при переполнении старой очереди клавиатуры. Используйте их только для исторического сравнения, без нагрузочного ввода. `demo/editor.bin` и `demo/files.bin` содержат FIX-IRQ1. Все девять сохранённых файлов оставляются неизменными. Исторические команды и результаты в CHECKS.md отражают соответствующую версию, а не инструкцию актуального запуска: не повторяйте старый прямой `cargo test`, команды установки или копирования поверх готового образа. Для текущей проверки используйте [единый изолированный блок](#проверка-в-изолированных-вм).
+
 ## Выпуск OS-77: файловый менеджер
 
 Актуальный локальный выпуск этапа 7. Пять пунктов меню в порядке **Terminal, Calculator, System Info, Task Manager, File Manager**. Editor открывается из Terminal командой `edit NAME` или по Enter на выбранном файле в File Manager; это одно и то же окно редактирования на одной RAMFS, не отдельное приложение меню или задача. Исправление клавиатурной очереди [FIX-IRQ1](docs/tasks/runtime/CHECKS.md#fix-irq1) входит в актуальный образ.
@@ -63,7 +65,7 @@ qemu-system-x86_64 -machine pc -accel tcg -m 128M -drive "format=raw,file=demo/f
 ### Ограничения и фактические задачи
 
 - Одна плоская RAMFS: не более16 файлов ×512 байт, максимум8192 байта текста; имена1–24 байта, первый символ ASCII-буква или цифра, остальные также `.`, `-`, `_`; поиск без учёта регистра, исходное написание сохраняется. Копии независимы, при полном каталоге создание/копирование нового файла отклоняются, переименование на свободное имя и запись существующего допустимы.
-- Файлы — последовательности печатных ASCII; пробелы сохраняются. Editor показывает 9 строк по64 с EOF после512, визуальные переносы не добавляют CR/LF, 513-й символ отклоняется (Full). Terminal-команда до72 символов, `type` показывает весь текст визуальными строками по80. История до восьми последних непустых отправленных команд кроме `history` сохраняется при переходах, `edit NAME` в Terminal записывается один раз, текст файла — нет. Все данные RAMFS и история уничтожаются при завершении QEMU/гостевом reboot.
+- Файлы — последовательности печатных ASCII. RAMFS хранит точные байты, Editor сохраняет в том числе начальные, конечные и внутренние пробелы. Команда Terminal `write NAME [TEXT]` удаляет внешние буквальные пробелы аргумента TEXT, сохраняет внутренние; без текста очищает файл. Editor показывает 9 строк по64 с EOF после512, визуальные переносы не добавляют CR/LF, 513-й символ отклоняется (Full). Terminal-команда до72 символов, `type` показывает весь текст визуальными строками по80. История до восьми последних непустых отправленных команд кроме `history` сохраняется при переходах, `edit NAME` в Terminal записывается один раз, текст файла — нет. Все данные RAMFS и история уничтожаются при завершении QEMU/гостевом reboot.
 - Две настоящие cooperative Future `desktop` и `clock`, ready slots до100 с коалесцирующими уведомлениями; `ps` и Task Manager показывают свежие снимки из одного реестра реальных задач (ID, NAME, STATE, POLLS), окно до10 строк. POLLS — вызовы Future::poll, а не проценты CPU или PID процессов. Часы обновляются примерно раз в секунду, 19 PIT ticks на интервал; обновление статических окон и диалогов меняет только 8 ячеек верхней панели, Terminal сохраняет ввод/курсор/цвет.
 - VGA 80×25, одна панель, клавиатура PS/2, существующий кооперативный executor, нет вытеснения, остановки задач, отдельного процесса Editor, мыши, сети, дисковой FS/подкаталогов или фоновых записей. Измеренные guest размеры: FileList592 B, EditorBuffer1048 B, EditorSession1080 B, Desktop1192 B, Shell888 B, desktop Future2200 B, clock Future56 B (вложенные размеры не суммировать); heap102400 B, [проверки отображённого стека](docs/tasks/editor/CHECKS.md#os-68) не являются worst-case high-water. Проверено QEMU 128/256 МиБ, не физическое оборудование; произвольная внешняя частота PS/2 без потерь не гарантируется.
 
@@ -330,28 +332,46 @@ Get-FileHash -LiteralPath $image -Algorithm SHA256
 
 ### Проверка в изолированных ВМ
 
-Из корня репозитория в PowerShell. Нужен Python 3 в PATH. На исходниках OS-43 и новее проверяются оба профиля; для старой ветки без `qemu-power` оставьте только `$profiles = @('default')`. Параметры `-snapshot -nic none` получает каждая тестовая QEMU, а не rustdoc. Runner подменяется только для одного вызова Cargo; файлы конфигурации не меняются. Первая ошибка останавливает прогон, SHA каждого образа печатается до следующей сборки.
+Из корня репозитория в PowerShell на уже подготовленном ПК. Нужен Python 3 в PATH. На исходниках OS-43 и новее проверяются оба профиля; для старой ветки без `qemu-power` оставьте только `$profiles = @('default')`. Каждое выполнение выделяет новый абсолютный CARGO_TARGET_DIR; старое значение окружения не используется. При коллизии создание каталога прерывает прогон, существующие сборки и `demo/` не изменяются. В одной сессии проверяйте профили по очереди: следующий bootimage заменяет только образ в новом target, поэтому снимайте размер и SHA256 сразу после каждой сборки. Параметры `-snapshot -nic none` получает каждая тестовая QEMU, а не rustdoc. Runner подменяется только для одного вызова Cargo; файлы конфигурации не меняются. Первая ошибка останавливает прогон.
 
 ~~~powershell
+$ErrorActionPreference = 'Stop'
 . .\env.ps1
 $env:CARGO_NET_OFFLINE = 'true'
 $profiles = @('default', 'qemu-power')
+$repo = (Get-Location).Path
+$target = Join-Path (Join-Path $repo 'target') ('checks-' + [guid]::NewGuid().ToString('N'))
+if (Test-Path -LiteralPath $target) { throw 'Target already exists; choose a fresh path' }
+New-Item -ItemType Directory -Path $target -ErrorAction Stop | Out-Null
+$env:CARGO_TARGET_DIR = $target
+Write-Output "CARGO_TARGET_DIR=$env:CARGO_TARGET_DIR"
 @'
 import hashlib, json, os, pathlib, subprocess, sys
 
 runner = ['python', '-c', "import subprocess,sys;sys.exit(subprocess.call(['bootimage','runner',*sys.argv[1:],'-snapshot','-nic','none']))"]
 config = 'target.x86_64-blog_os.runner=' + json.dumps(runner)
-image = pathlib.Path(os.environ.get('CARGO_TARGET_DIR', 'target')) / 'x86_64-blog_os/debug/bootimage-blog_os.bin'
+target = pathlib.Path(os.environ['CARGO_TARGET_DIR'])
+if not target.is_absolute() or not target.is_dir() or any(target.iterdir()):
+    raise SystemExit('Expected newly created empty absolute CARGO_TARGET_DIR')
+image = target / 'x86_64-blog_os/debug/bootimage-blog_os.bin'
 for profile in sys.argv[1:]:
     feature = [] if profile == 'default' else ['--features', 'qemu-power']
-    subprocess.run(['cargo', 'check', '--offline', '--locked', *feature], check=True)
-    subprocess.run(['cargo', '--config', config, 'test', '--offline', '--locked', *feature], check=True)
-    subprocess.run(['cargo', 'bootimage', *feature], check=True)
-    print(profile, hashlib.sha256(image.read_bytes()).hexdigest().upper(), flush=True)
+    for command in (
+        ['cargo', 'check', '--offline', '--locked', *feature],
+        ['cargo', '--config', config, 'test', '--offline', '--locked', *feature],
+        ['cargo', 'bootimage', '--offline', '--locked', *feature],
+    ):
+        result = subprocess.run(command)
+        print(profile, ' '.join(command), 'EXIT', result.returncode, flush=True)
+        result.check_returncode()
+    print(profile, image.stat().st_size, hashlib.sha256(image.read_bytes()).hexdigest().upper(), flush=True)
 subprocess.run(['git', 'diff', '--check'], check=True)
+subprocess.run(['git', 'diff', '--cached', '--check'], check=True)
 '@ | python - @profiles
 if ($LASTEXITCODE -ne 0) { throw 'Проверка SadulOS не прошла; см. первую ошибку выше.' }
 ~~~
+
+Команды проверки не копируют бинарники в `demo/`. При отдельно согласованном выпуске разрешено только создание нового локального файла (сначала проверить выбранный путь командой `git check-ignore`) с проверкой SHA256 и размера; копирование без перезаписи (`[IO.File]::Copy(source, destination, $false)`). При занятом имени с другим SHA256 используйте свободное имя с коротким SHA, а не старый путь. Для ручного запуска образа текущей сборки в той же PowerShell-сессии используйте его абсолютный путь из CARGO_TARGET_DIR и параметры `-snapshot -nic none`, только в QEMU.
 
 **Итоги двух этапов:** OS-35–44 — совместимый терминал с 19 командами и отдельным образом ([протокол](docs/tasks/terminal/CHECKS.md#os-44)); OS-45–52 — семь файловых команд и RAMFS, 99/99 тестов в каждом из двух профилей, работа через PS/2/VGA на 128 и 256 МиБ ([проверка](docs/tasks/ramfs/CHECKS.md#os-51) · [выпуск](docs/tasks/ramfs/CHECKS.md#os-52)). Команды и хранение реализованы в `src/shell/` и `src/ramfs.rs`; источник учебного ядра и лицензии сохранены ниже.
 
