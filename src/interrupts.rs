@@ -1,4 +1,4 @@
-use crate::{gdt, hlt_loop, println};
+use crate::{fatal_diagnostic, gdt, serial};
 use core::sync::atomic::{AtomicU64, Ordering};
 use lazy_static::lazy_static;
 use pic8259::ChainedPics;
@@ -68,7 +68,7 @@ pub fn init_idt() {
 }
 
 extern "x86-interrupt" fn breakpoint_handler(stack_frame: InterruptStackFrame) {
-    println!("EXCEPTION: BREAKPOINT\n{:#?}", stack_frame);
+    serial::report_emergency(format_args!("EXCEPTION: BREAKPOINT\n{:#?}\n", stack_frame), false);
 }
 
 extern "x86-interrupt" fn page_fault_handler(
@@ -77,18 +77,17 @@ extern "x86-interrupt" fn page_fault_handler(
 ) {
     use x86_64::registers::control::Cr2;
 
-    println!("EXCEPTION: PAGE FAULT");
-    println!("Accessed Address: {:?}", Cr2::read());
-    println!("Error Code: {:?}", error_code);
-    println!("{:#?}", stack_frame);
-    hlt_loop();
+    fatal_diagnostic(format_args!(
+        "EXCEPTION: PAGE FAULT\nAccessed Address: {:?}\nError Code: {:?}\n{:#?}\n",
+        Cr2::read(), error_code, stack_frame
+    ));
 }
 
 extern "x86-interrupt" fn double_fault_handler(
     stack_frame: InterruptStackFrame,
     _error_code: u64,
 ) -> ! {
-    panic!("EXCEPTION: DOUBLE FAULT\n{:#?}", stack_frame);
+    fatal_diagnostic(format_args!("EXCEPTION: DOUBLE FAULT\n{:#?}\n", stack_frame));
 }
 
 extern "x86-interrupt" fn timer_interrupt_handler(_stack_frame: InterruptStackFrame) {

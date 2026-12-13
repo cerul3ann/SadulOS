@@ -6,8 +6,6 @@
 
 extern crate alloc;
 
-#[cfg(not(test))]
-use blog_os::println;
 use blog_os::task::{Task, clock, executor::Executor, keyboard};
 use bootloader::{BootInfo, entry_point};
 use core::panic::PanicInfo;
@@ -44,8 +42,7 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
 #[cfg(not(test))]
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
-    println!("{}", info);
-    blog_os::hlt_loop();
+    blog_os::fatal_diagnostic(format_args!("PANIC: {}\n", info));
 }
 
 #[cfg(test)]

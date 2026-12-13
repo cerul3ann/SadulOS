@@ -16,6 +16,26 @@ lazy_static! {
     });
 }
 
+
+static EMERGENCY_VGA_READY: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
+/// Publish readiness only after the lazy writer has completed initialization.
+pub(crate) fn init_emergency_writer() {
+    lazy_static::initialize(&WRITER);
+    EMERGENCY_VGA_READY.store(true, core::sync::atomic::Ordering::Release);
+}
+
+/// The diagnostic text is already bounded. Never start or wait for lazy
+/// initialization here, and never seek a raw alias to a borrowed VGA buffer.
+pub(crate) fn try_emergency_write(text: &str) {
+    if EMERGENCY_VGA_READY.load(core::sync::atomic::Ordering::Acquire) {
+        if let Some(mut writer) = WRITER.try_lock() {
+            writer.write_string(text);
+        }
+    }
+}
+
 /// The standard color palette in VGA text mode.
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -796,4 +816,54 @@ fn editor_frame_keeps_console_writer_and_hidden_crtc_cursor() {
         writer.column_position = saved.0;
         writer.color_code = saved.1;
     });
+}
+
+#[cfg(test)]
+#[test_case]
+fn breakpoint_while_both_writers_locked_resumes_without_changing_vga() {
+    use x86_64::instructions::interrupts;
+    assert!(interrupts::are_enabled());
+    interrupts::without_interrupts(|| {
+        let writer = WRITER.lock();
+        let serial = crate::serial::SERIAL1.lock();
+        let before: [[ScreenChar; BUFFER_WIDTH]; BUFFER_HEIGHT] =
+            core::array::from_fn(|y| core::array::from_fn(|x| writer.buffer.chars[y][x].read()));
+        let (column, color) = (writer.column_position, writer.color_code);
+
+        interrupts::int3();
+
+        assert!(!interrupts::are_enabled());
+        assert!(WRITER.try_lock().is_none());
+        assert!(crate::serial::SERIAL1.try_lock().is_none());
+        assert_eq!((writer.column_position, writer.color_code), (column, color));
+        for y in 0..BUFFER_HEIGHT {
+            for x in 0..BUFFER_WIDTH {
+                assert_eq!(writer.buffer.chars[y][x].read(), before[y][x]);
+            }
+        }
+        drop(serial);
+        drop(writer);
+    });
+    assert!(interrupts::are_enabled());
+    assert!(WRITER.try_lock().is_some());
+    assert!(crate::serial::SERIAL1.try_lock().is_some());
+}
+
+#[cfg(test)]
+#[test_case]
+fn unlocked_breakpoint_displays_diagnostic_and_preserves_enabled_interrupts() {
+    use x86_64::instructions::interrupts;
+    assert!(interrupts::are_enabled());
+    interrupts::without_interrupts(|| WRITER.lock().clear_screen());
+    interrupts::int3();
+    assert!(interrupts::are_enabled());
+    let writer = WRITER.lock();
+    assert!((0..BUFFER_HEIGHT).any(|y| {
+        let expected = b"EXCEPTION: BREAKPOINT";
+        (0..=BUFFER_WIDTH - expected.len()).any(|x| {
+            expected.iter().enumerate().all(|(i, b)| {
+                writer.buffer.chars[y][x + i].read().ascii_character == *b
+            })
+        })
+    }));
 }

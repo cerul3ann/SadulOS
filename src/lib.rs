@@ -32,6 +32,8 @@ pub mod vga_buffer;
 pub fn init() {
     gdt::init();
     interrupts::init_idt();
+    serial::init_emergency_uart();
+    vga_buffer::init_emergency_writer();
     unsafe { interrupts::PICS.lock().initialize() };
     x86_64::instructions::interrupts::enable();
 }
@@ -59,8 +61,7 @@ pub fn test_runner(tests: &[&dyn Testable]) {
 }
 
 pub fn test_panic_handler(info: &PanicInfo) -> ! {
-    serial_println!("[failed]\n");
-    serial_println!("Error: {}\n", info);
+    serial::report_emergency(format_args!("[failed]\nError: {}\n", info), true);
     exit_qemu(QemuExitCode::Failed);
     hlt_loop();
 }
@@ -79,6 +80,14 @@ pub fn exit_qemu(exit_code: QemuExitCode) {
         let mut port = Port::new(0xf4);
         port.write(exit_code as u32);
     }
+}
+
+/// Terminal exception/panic path shared by the kernel and its IDT handlers.
+#[doc(hidden)]
+pub fn fatal_diagnostic(args: core::fmt::Arguments<'_>) -> ! {
+    x86_64::instructions::interrupts::disable();
+    serial::report_emergency(args, true);
+    hlt_loop()
 }
 
 pub fn hlt_loop() -> ! {
