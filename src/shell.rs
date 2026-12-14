@@ -363,12 +363,13 @@ impl Shell {
                         }
                     };
                 }
-                if command == "clear" {
+                if command == "clear" && argument.is_empty() {
                     emit(Output::ClearScreen);
                 } else {
                     emit(Output::NewLine);
                     match command {
                         "" => {}
+                        "clear" => emit(Output::Error("Usage: clear")),
                         "help" => {
                             if let Err(message) = commands::help(argument, |s| emit(Output::TextLine(s))) {
                                 emit(Output::Error(message));
@@ -391,11 +392,12 @@ impl Shell {
                         },
                         "ver" if argument.is_empty() => emit(Output::TextLine(commands::VERSION)),
                         "ver" => emit(Output::Error("Usage: ver")),
-                        "history" => {
+                        "history" if argument.is_empty() => {
                             for entry in self.history.iter() {
                                 emit(Output::TextLine(entry));
                             }
                         }
+                        "history" => emit(Output::Error("Usage: history")),
                         "menu" => emit(Output::Error("Usage: menu")),
                         "reboot" if argument.is_empty() => emit(Output::Power(crate::power::Request::Reboot)),
                         "shutdown" if argument.is_empty() => emit(Output::Power(crate::power::Request::Shutdown)),
@@ -411,8 +413,10 @@ impl Shell {
                             emit(Output::Formatted(format_args!("{}", uptime)));
                         }
                         "uptime" => emit(Output::Error("Usage: uptime")),
-                        "ticks" => emit(Output::TickLine(crate::interrupts::ticks())),
-                        "mem" => emit(memory_line(&self.memory_stats)),
+                        "ticks" if argument.is_empty() => emit(Output::TickLine(crate::interrupts::ticks())),
+                        "ticks" => emit(Output::Error("Usage: ticks")),
+                        "mem" if argument.is_empty() => emit(memory_line(&self.memory_stats)),
+                        "mem" => emit(Output::Error("Usage: mem")),
                         "date" | "time" if argument.is_empty() => {
                             clock_output(command, crate::rtc::read(), &mut emit);
                         }
@@ -435,11 +439,12 @@ impl Shell {
                         "neofetch" => emit(Output::Error("Usage: neofetch")),
                         "cpu" => emit(Output::Error("Usage: cpu")),
                         "sysinfo" => emit(Output::Error("Usage: sysinfo")),
-                        "about" => {
+                        "about" if argument.is_empty() => {
                             emit(Output::TextLine(
                                 "SadulOS | Based on Phil Opp's Writing an OS in Rust",
                             ));
                         }
+                        "about" => emit(Output::Error("Usage: about")),
                         _ => emit(Output::Error("Unknown command. Try help.")),
                     }
                 }
@@ -752,7 +757,7 @@ mod tests {
         let expected = ["EcHo  One  TWO", "echo  ok", "echo  ok", "clear"];
         assert_text_rows(&mut shell, "history", &expected);
         assert_text_rows(&mut shell, "  history  ", &expected);
-        assert_text_rows(&mut shell, "history ignored", &expected);
+        assert_text_rows(&mut shell, "history ignored", &["Usage: history"]);
         assert_text_rows(&mut shell, "history", &expected);
     }
 
@@ -1532,5 +1537,71 @@ mod tests {
         assert_eq!(before.iter().map(|e| (e.name(), e.bytes())).collect::<alloc::vec::Vec<_>>(),
                    [("Zed.TXT", 3), ("Alpha", 0)]);
         assert_eq!(before.total_bytes(), 3);
+    }
+
+    #[test_case]
+    fn zero_argument_commands_reject_extra_once_before_effects() {
+        use alloc::{format, string::String, vec::Vec};
+        let mut shell = Shell::new(TEST_MEMORY);
+        assert_text_rows(&mut shell, "touch keep.txt", &["Created"]);
+        assert_text_rows(&mut shell, "write keep.txt retained", &["Written"]);
+        submit_without_capture(&mut shell, "echo witness");
+        let files = shell.file_list();
+        let requests = ["clear x", "about x", "ticks x", "mem x", "  history x  "];
+        let expected_history = [
+            "touch keep.txt", "write keep.txt retained", "echo witness",
+            "clear x", "about x", "ticks x", "mem x",
+        ];
+        let mut all_correct = true;
+        for (request, command) in requests.into_iter().zip(["clear", "about", "ticks", "mem", "history"]) {
+            for ch in request.chars() { shell.handle_char(ch, |_| {}); }
+            let mut observed: Vec<String> = Vec::new();
+            let action = shell.handle_char('\n', |event| {
+                observed.push(match event {
+                    Output::NewLine => "NewLine".into(),
+                    Output::Prompt => "Prompt".into(),
+                    Output::ClearScreen => "ClearScreen".into(),
+                    Output::Error(s) => format!("Error:{s}"),
+                    Output::TextLine(s) => format!("TextLine:{s}"),
+                    Output::TickLine(n) => format!("TickLine:{n}"),
+                    Output::MemoryLine { regions, bytes, mib } => format!("MemoryLine:{regions},{bytes},{mib}"),
+                    _ => "unexpected effect".into(),
+                });
+            });
+            let expected = ["NewLine".into(), format!("Error:Usage: {command}"), "Prompt".into()];
+            let correct = observed == expected && action == super::Action::Stay
+                && shell.line.as_str().is_empty() && shell.cursor == 0
+                && shell.browsing == 0 && shell.draft.is_none();
+            crate::serial_print!("CLI_ARG {} {:?} correct={} ; ", command, observed, correct);
+            all_correct &= correct;
+        }
+        let history: Vec<_> = shell.history.iter().collect();
+        all_correct &= history == expected_history;
+        assert_eq!(shell.file_list().iter().map(|f| (f.name(),f.bytes())).collect::<Vec<_>>(),
+                   files.iter().map(|f| (f.name(),f.bytes())).collect::<Vec<_>>());
+        assert_eq!(shell.open_existing_editor(crate::ramfs::Name::parse("keep.txt").unwrap()).unwrap().buffer().bytes(), b"retained");
+        assert!(all_correct, "zero-argument command accepted a nonempty argument or changed submission state");
+    }
+
+    #[test_case]
+    fn zero_argument_commands_accept_outer_spaces_and_keep_history_and_files() {
+        use alloc::vec::Vec;
+        let mut shell = Shell::new(TEST_MEMORY);
+        assert_text_rows(&mut shell, "touch keep.txt", &["Created"]);
+        assert_text_rows(&mut shell, "write keep.txt retained", &["Written"]);
+        assert_text_rows(&mut shell, "  about  ", &["SadulOS | Based on Phil Opp's Writing an OS in Rust"]);
+        let mut ticks = TestOutput::new();
+        ticks.submit(&mut shell, "  ticks  ");
+        assert!(matches!(&ticks.events[9..ticks.count], [Some(Event::NewLine), Some(Event::TickLine(_)), Some(Event::Prompt)]));
+        let mut mem = TestOutput::new();
+        mem.submit(&mut shell, " mem ");
+        assert_eq!(&mem.events[5..mem.count], &[Some(Event::NewLine), Some(Event::MemoryLine { regions: 0, bytes: 0, mib: 0 }), Some(Event::Prompt)]);
+        let mut clear = TestOutput::new();
+        clear.submit(&mut shell, "  clear  ");
+        assert_eq!(&clear.events[9..clear.count], &[Some(Event::ClearScreen), Some(Event::Prompt)]);
+        let expected = ["touch keep.txt", "write keep.txt retained", "about", "ticks", "mem", "clear"];
+        assert_text_rows(&mut shell, "  history  ", &expected);
+        assert_eq!(shell.history.iter().collect::<Vec<_>>(), expected);
+        assert_text_rows(&mut shell, "type keep.txt", &["retained"]);
     }
 }
