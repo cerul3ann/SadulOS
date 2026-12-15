@@ -17,6 +17,14 @@ const MAX_GENERATION: u64 = (READY - 1) >> SLOT_BITS;
 static READY_SLOTS: [AtomicU64; MAX_TASKS] = [const { AtomicU64::new(0) }; MAX_TASKS];
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
+fn reserve_generation(counter: &AtomicU64) -> Option<u64> {
+    counter
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
+            if next <= MAX_GENERATION { next.checked_add(1) } else { None }
+        })
+        .ok()
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct WakeToken(u64);
 
@@ -24,11 +32,7 @@ impl WakeToken {
     fn reserve() -> Option<Self> {
         // A generation is never reused, even if a slot is refused or retired.
         // On token exhaustion refuse registration rather than wrapping.
-        let generation = NEXT_GENERATION
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
-                (next <= MAX_GENERATION).then_some(next + 1)
-            })
-            .ok()?;
+        let generation = reserve_generation(&NEXT_GENERATION)?;
         for (index, slot) in READY_SLOTS.iter().enumerate() {
             let token = Self((generation << SLOT_BITS) | index as u64);
             if slot.compare_exchange(0, token.0 | READY, Ordering::AcqRel, Ordering::Relaxed).is_ok() {
@@ -930,5 +934,34 @@ mod timer_tests {
         stale.wake(); new_waker.wake();
         replacement.run_ready_tasks();
         assert_eq!((old_done.get(), new_done.get()), (0, 1));
+    }
+
+    #[test_case]
+    fn wake_generation_reservation_stops_at_maximum_without_global_mutation() {
+        // The helper used by WakeToken::reserve is tested with owned local
+        // counters only. Never exhaust or reset NEXT_GENERATION in a test.
+        let ordinary = AtomicU64::new(1);
+        assert_eq!(reserve_generation(&ordinary), Some(1));
+        assert_eq!(ordinary.load(Ordering::Relaxed), 2);
+        assert_eq!(reserve_generation(&ordinary), Some(2));
+        assert_eq!(ordinary.load(Ordering::Relaxed), 3);
+
+        let boundary = AtomicU64::new(MAX_GENERATION - 1);
+        assert_eq!(reserve_generation(&boundary), Some(MAX_GENERATION - 1));
+        assert_eq!(boundary.load(Ordering::Relaxed), MAX_GENERATION);
+        let last = reserve_generation(&boundary).unwrap();
+        assert_eq!(last, MAX_GENERATION);
+        assert_eq!(boundary.load(Ordering::Relaxed), MAX_GENERATION + 1);
+        let token = WakeToken((last << SLOT_BITS) | (MAX_TASKS - 1) as u64);
+        assert_eq!(token.slot_index(), MAX_TASKS - 1);
+        assert_eq!(token.0 >> SLOT_BITS, last);
+        assert_eq!(token.0 & READY, 0);
+        for _ in 0..4 {
+            assert_eq!(reserve_generation(&boundary), None);
+            assert_eq!(boundary.load(Ordering::Relaxed), MAX_GENERATION + 1);
+        }
+        let invalid = AtomicU64::new(u64::MAX);
+        assert_eq!(reserve_generation(&invalid), None);
+        assert_eq!(invalid.load(Ordering::Relaxed), u64::MAX);
     }
 }
