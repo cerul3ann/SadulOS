@@ -134,6 +134,14 @@ impl Executor {
         true
     }
 
+    /// A mandatory startup task must be registered before the executor runs.
+    pub fn spawn_required(&mut self, task: Task) {
+        let name = task.name;
+        if !self.spawn(task) {
+            crate::fatal_diagnostic(format_args!("TASK STARTUP FAILED: {}\n", name));
+        }
+    }
+
     pub fn run(&mut self) -> ! {
         loop {
             timer::service_due();
@@ -963,5 +971,62 @@ mod timer_tests {
         let invalid = AtomicU64::new(u64::MAX);
         assert_eq!(reserve_generation(&invalid), None);
         assert_eq!(invalid.load(Ordering::Relaxed), u64::MAX);
+    }
+
+    #[test_case]
+    fn required_startup_registers_both_tasks_at_empty_and_capacity_boundary() {
+        for occupied in [0, MAX_TASKS - 2] {
+            assert!(stats::snapshot().is_empty());
+            let mut executor = Executor::new();
+            for _ in 0..occupied {
+                assert!(executor.spawn(Task::named("capacity-holder", core::future::pending())));
+            }
+
+            let desktop_polls = Rc::new(Cell::new(0));
+            let desktop = Task::named("desktop", poll_fn({
+                let polls = desktop_polls.clone();
+                move |_| {
+                    polls.set(polls.get() + 1);
+                    Poll::Pending
+                }
+            }));
+            let desktop_id = desktop.id;
+            let clock_polls = Rc::new(Cell::new(0));
+            let clock = Task::named("clock", poll_fn({
+                let polls = clock_polls.clone();
+                move |_| {
+                    polls.set(polls.get() + 1);
+                    Poll::Pending
+                }
+            }));
+            let clock_id = clock.id;
+            assert_ne!(desktop_id, clock_id);
+            executor.spawn_required(desktop);
+            executor.spawn_required(clock);
+
+            let ready = stats::snapshot();
+            assert_eq!(ready.len(), occupied + 2);
+            assert!(ready.iter().all(|row| row.state == stats::TaskState::Ready && row.polls == 0));
+            for (id, name) in [(desktop_id, "desktop"), (clock_id, "clock")] {
+                assert_eq!(ready.iter().find(|row| row.id == id).unwrap().name, name);
+            }
+            assert!(!executor.is_idle());
+            if occupied + 2 == MAX_TASKS {
+                assert!(!executor.spawn(Task::named("overflow", core::future::pending())));
+                assert_eq!(stats::snapshot(), ready);
+            }
+
+            executor.run_ready_tasks();
+            assert_eq!((desktop_polls.get(), clock_polls.get()), (1, 1));
+            let waiting = stats::snapshot();
+            assert_eq!(waiting.len(), occupied + 2);
+            assert!(waiting.iter().all(|row| row.state == stats::TaskState::Waiting && row.polls == 1));
+            assert!(executor.is_idle());
+            executor.run_ready_tasks();
+            assert_eq!(stats::snapshot(), waiting);
+            assert_eq!((desktop_polls.get(), clock_polls.get()), (1, 1));
+            drop(executor);
+            assert!(stats::snapshot().is_empty());
+        }
     }
 }

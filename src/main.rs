@@ -33,8 +33,8 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
     test_main();
 
     let mut executor = Executor::new();
-    executor.spawn(Task::named("desktop", keyboard::run_desktop(memory_stats)));
-    executor.spawn(Task::named("clock", clock::run_clock()));
+    executor.spawn_required(Task::named("desktop", keyboard::run_desktop(memory_stats)));
+    executor.spawn_required(Task::named("clock", clock::run_clock()));
     executor.run();
 }
 
