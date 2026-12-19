@@ -2,8 +2,8 @@
 //! channel 0 (1,193,182 Hz) in rate-generator mode, reload 0 = 65536.
 use core::fmt;
 
-const PIT_INPUT_HZ: u128 = 1_193_182;
-const RELOAD: u128 = 65_536;
+pub(crate) const PIT_INPUT_HZ: u128 = 1_193_182;
+pub(crate) const RELOAD: u128 = 65_536;
 // Round up a one-second wait to the next whole interrupt tick.
 pub(crate) const TICKS_PER_SECOND: u64 = ((PIT_INPUT_HZ + RELOAD - 1) / RELOAD) as u64;
 
