@@ -66,11 +66,13 @@ pub struct Desktop {
     active: ActiveWindow,
 }
 
-fn draw_clock(f: &mut Frame<'_>, text: &[u8; 8]) {
+fn draw_clock(f: &mut Frame<'_>, text: &[u8; 8]) -> usize {
     let face = ColorCode::new(Color::Black, Color::LightGray);
+    let mut changed = 0;
     for (i, &byte) in text.iter().enumerate() {
-        f.cell(56 + i, 0, byte, face);
+        changed += usize::from(f.cell_if_changed(56 + i, 0, byte, face));
     }
+    changed
 }
 
 fn draw_base(f: &mut Frame<'_>, clock_text: &[u8; 8]) -> (ColorCode, ColorCode, ColorCode) {
@@ -114,29 +116,81 @@ const TASK_FIRST_ROW: usize = 8;
 const TASK_X: usize = 3;
 const TASK_WIDTH: usize = 74;
 
+// A single bounded desired row, including its trailing spaces. Formatting
+// cannot spill into a neighbor or leave an old longer value on the screen.
+struct TaskRow {
+    bytes: [u8; TASK_WIDTH],
+    used: usize,
+}
+
+impl TaskRow {
+    fn new() -> Self {
+        Self { bytes: [b' '; TASK_WIDTH], used: 0 }
+    }
+}
+
+impl core::fmt::Write for TaskRow {
+    fn write_str(&mut self, text: &str) -> core::fmt::Result {
+        let n = text.len().min(TASK_WIDTH - self.used);
+        for (cell, byte) in self.bytes[self.used..self.used + n].iter_mut().zip(text.bytes()) {
+            *cell = if (0x20..=0x7e).contains(&byte) { byte } else { 0xfe };
+        }
+        self.used += n;
+        Ok(())
+    }
+}
+
+fn patch_task_row(f: &mut Frame<'_>, y: usize, bytes: &[u8; TASK_WIDTH], face: ColorCode) -> usize {
+    let mut changed = 0;
+    for (i, &byte) in bytes.iter().enumerate() {
+        changed += usize::from(f.cell_if_changed(TASK_X + i, y, byte, face));
+    }
+    changed
+}
+
 fn draw_task_row(
     f: &mut Frame<'_>, y: usize, id: u64, name: &str,
     state: crate::task::stats::TaskState, polls: u64, face: ColorCode,
-) {
+) -> usize {
+    use core::fmt::Write;
     // Same limits and fields as ps; preserve complete decimal u64 values.
     let mut label = [b' '; 24];
     for (cell, ch) in label.iter_mut().zip(name.chars()) {
         *cell = if (' '..='~').contains(&ch) { ch as u8 } else { b'?' };
     }
     let label = core::str::from_utf8(&label).expect("ASCII task label");
-    field(f, TASK_X, y, face, format_args!("{:<20} {} {:<7} {:>20}", id, label, state.as_str(), polls));
+    let mut desired = TaskRow::new();
+    desired.write_fmt(format_args!("{:<20} {} {:<7} {:>20}", id, label, state.as_str(), polls))
+        .expect("infallible task row");
+    patch_task_row(f, y, &desired.bytes, face)
 }
 
-fn draw_task_rows(f: &mut Frame<'_>, snapshot: &crate::task::stats::TaskSnapshots, face: ColorCode) {
-    // Erase stale rows/tails before drawing the bounded visible prefix of the
-    // sorted copy. The count makes truncation explicit rather than hiding tasks.
-    f.fill(TASK_X, TASK_FIRST_ROW, TASK_WIDTH, TASK_ROWS, b' ', face);
-    for (i, row) in snapshot.iter().take(TASK_ROWS).enumerate() {
-        draw_task_row(f, TASK_FIRST_ROW + i, row.id.as_u64(), row.name, row.state, row.polls, face);
+fn draw_task_rows(f: &mut Frame<'_>, snapshot: &crate::task::stats::TaskSnapshots, face: ColorCode) -> usize {
+    use core::fmt::Write;
+    // Patch the bounded visible prefix of the sorted copy. Do not clear the
+    // table first; each stale character/color is replaced only if different.
+    let mut rows = snapshot.iter().take(TASK_ROWS);
+    let mut changed = 0;
+    for y in TASK_FIRST_ROW..TASK_FIRST_ROW + TASK_ROWS {
+        changed += if let Some(row) = rows.next() {
+            draw_task_row(f, y, row.id.as_u64(), row.name, row.state, row.polls, face)
+        } else {
+            patch_task_row(f, y, &[b' '; TASK_WIDTH], face)
+        };
     }
+    // The count makes truncation explicit rather than hiding tasks.
     let total = snapshot.len();
-    f.fill(TASK_X, 19, TASK_WIDTH, 1, b' ', face);
-    field(f, TASK_X, 19, face, format_args!("Showing {} of {}", total.min(TASK_ROWS), total));
+    let mut desired = TaskRow::new();
+    desired.write_fmt(format_args!("Showing {} of {}", total.min(TASK_ROWS), total))
+        .expect("infallible task summary");
+    changed + patch_task_row(f, 19, &desired.bytes, face)
+}
+
+fn patch_task_manager(
+    f: &mut Frame<'_>, clock_text: &[u8; 8],
+    snapshot: &crate::task::stats::TaskSnapshots, face: ColorCode,
+) -> usize {
+    draw_clock(f, clock_text) + draw_task_rows(f, snapshot, face)
 }
 
 impl Desktop {
@@ -157,7 +211,7 @@ impl Desktop {
         if self.clock_text == text { return; }
         self.clock_text = text;
         if self.screen != Screen::Terminal {
-            with_frame(|f| draw_clock(f, &self.clock_text));
+            with_frame(|f| { draw_clock(f, &self.clock_text); });
         }
     }
 
@@ -273,8 +327,7 @@ impl Desktop {
         snapshot.sort_by_id();
         with_frame(|f| {
             let face = ColorCode::new(Color::Black, Color::LightGray);
-            draw_clock(f, &self.clock_text);
-            draw_task_rows(f, &snapshot, face);
+            patch_task_manager(f, &self.clock_text, &snapshot, face);
         });
     }
 
@@ -850,7 +903,7 @@ mod tests {
         let ground = ColorCode::new(Color::LightGray, Color::Blue);
         with_frame(|f| f.fill(0,0,80,25,b'.',ground));
         let base=vga_words();
-        with_frame(|f| draw_task_row(f, 17, u64::MAX, "abcdefghijklmnopqrstuvwxyz\n", TaskState::Waiting, u64::MAX, face));
+        with_frame(|f| { draw_task_row(f, 17, u64::MAX, "abcdefghijklmnopqrstuvwxyz\n", TaskState::Waiting, u64::MAX, face); });
         let after=vga_words();
         for i in 0..2000 {
             if !(17*80+3..17*80+77).contains(&i) { assert_eq!(base[i],after[i]); }
@@ -1156,5 +1209,123 @@ mod tests {
             assert!(!d.file_manager_input(key));
         }
         assert_file_manager_frame(b"23:45:07", &[], None);
+    }
+
+    #[test_case]
+    fn task_manager_patch_writes_only_changed_glyphs_colors_and_numeric_fields() {
+        use crate::task::stats::TaskState;
+        let face = ColorCode::new(Color::Black, Color::LightGray);
+        let cyan = ColorCode::new(Color::Black, Color::Cyan);
+        let ground = ColorCode::new(Color::LightGray, Color::Blue);
+        with_frame(|f| f.fill(0,0,80,25,b'.',ground));
+
+        // Include non-ASCII and non-printable name characters, and keep the
+        // full u64 ID and both expanding and shrinking polling counters.
+        let mut previous = vga_words();
+        let mut check = |name: &str, state: TaskState, polls: u64, color: ColorCode, expected: &[u8; 74], attr: u8| {
+            let mut writes = 0;
+            with_frame(|f| {
+                writes = draw_task_row(f, 17, u64::MAX, name, state, polls, color);
+            });
+            let actual = vga_words();
+            let differences = actual.iter().zip(previous.iter()).filter(|(a,b)| a != b).count();
+            assert_eq!(writes, differences);
+            for i in 0..2000 {
+                if (17 * 80 + 3..17 * 80 + 77).contains(&i) {
+                    assert_eq!(actual[i], u16::from_le_bytes([expected[i - (17 * 80 + 3)], attr]));
+                } else {
+                    assert_eq!(actual[i], previous[i]);
+                }
+            }
+            previous = actual;
+            writes
+        };
+        let mut row = [b' '; 74];
+        row[..20].copy_from_slice(b"18446744073709551615");
+        row[21..25].copy_from_slice(b"A??z");
+        row[46..53].copy_from_slice(b"Waiting");
+        row[72..74].copy_from_slice(b"99");
+        assert_eq!(check("A\nЖz", TaskState::Waiting, 99, face, &row, 0x70), 74);
+        assert_eq!(check("A\nЖz", TaskState::Waiting, 99, face, &row, 0x70), 0);
+
+        row[71..74].copy_from_slice(b"100");
+        assert_eq!(check("A\nЖz", TaskState::Waiting, 100, face, &row, 0x70), 3);
+        row[54..74].copy_from_slice(b"18446744073709551615");
+        assert!(check("A\nЖz", TaskState::Waiting, u64::MAX, face, &row, 0x70) > 0);
+        row[54..74].fill(b' ');
+        row[73] = b'9';
+        assert_eq!(check("A\nЖz", TaskState::Waiting, 9, face, &row, 0x70), 20);
+        row[21..45].fill(b' ');
+        row[21] = b'X';
+        row[46..53].copy_from_slice(b"Ready  ");
+        assert!(check("X", TaskState::Ready, 9, face, &row, 0x70) > 0);
+        assert_eq!(check("X", TaskState::Ready, 9, cyan, &row, 0x30), 74);
+        assert_eq!(check("X", TaskState::Ready, 9, cyan, &row, 0x30), 0);
+    }
+
+    #[test_case]
+    fn task_manager_identical_snapshot_zero_writes_and_removed_rows_reappear_cleanly() {
+        use crate::task::{Task, executor::Executor, stats};
+        let face = ColorCode::new(Color::Black, Color::LightGray);
+        assert!(stats::snapshot().is_empty());
+        let mut fixed = Executor::new();
+        assert!(fixed.spawn(Task::named("short", core::future::pending())));
+        let mut many = Executor::new();
+        for _ in 0..11 {
+            assert!(many.spawn(Task::named("abcdefghijklmnopqrstuvwxyz", core::future::pending())));
+        }
+        let mut d = Desktop::new(MemoryStats { regions: 0, bytes: 0 });
+        d.navigate(MenuKey::Up);
+        d.navigate(MenuKey::Up);
+        d.navigate(MenuKey::Enter);
+        assert_eq!(d.screen(), Screen::TaskManager);
+        d.clock_text = *b"12:34:56";
+        d.render_task_manager();
+        let mut previous = vga_words();
+        let mut patch = |clock: &[u8; 8]| {
+            let snapshot = stats::snapshot();
+            let mut sorted = snapshot;
+            sorted.sort_by_id();
+            let mut writes = 0;
+            with_frame(|f| { writes = patch_task_manager(f, clock, &sorted, face); });
+            let actual = vga_words();
+            assert_eq!(writes, actual.iter().zip(previous.iter()).filter(|(a,b)| a != b).count());
+            for i in 0..2000 {
+                let (x,y) = (i%80,i/80);
+                if !(y == 0 && (56..64).contains(&x))
+                    && !((3..77).contains(&x) && ((8..18).contains(&y) || y == 19)) {
+                    assert_eq!(actual[i], previous[i], "outside task table and clock: {}", i);
+                }
+            }
+            assert_eq!(stats::snapshot(), snapshot);
+            previous = actual;
+            writes
+        };
+        let unchanged = patch(b"12:34:56");
+        crate::serial_println!("Unchanged task snapshot and clock: actual VGA writes={}", unchanged);
+        assert_eq!(unchanged, 0);
+        assert_eq!(patch(b"12:34:57"), 1);
+        assert_eq!(patch(b"12:34:57"), 0);
+
+        drop(many);
+        assert!(patch(b"12:34:57") > 0);
+        assert_vga(3,19,b"Showing 1 of 1  ",0x70);
+        for y in 9..18 { assert_vga(3,y,&[b' '; 74],0x70); }
+        assert_eq!(patch(b"12:34:57"), 0);
+        drop(fixed);
+        assert!(patch(b"12:34:57") > 0);
+        assert_vga(3,19,b"Showing 0 of 0  ",0x70);
+        for y in 8..18 { assert_vga(3,y,&[b' '; 74],0x70); }
+        assert_eq!(patch(b"12:34:57"), 0);
+
+        let mut new = Executor::new();
+        assert!(new.spawn(Task::named("new", core::future::pending())));
+        assert!(patch(b"12:34:57") > 0);
+        assert_vga(24,8,b"new                     ",0x70);
+        assert_vga(3,19,b"Showing 1 of 1  ",0x70);
+        for y in 9..18 { assert_vga(3,y,&[b' '; 74],0x70); }
+        assert_eq!(patch(b"12:34:57"), 0);
+        drop(new);
+        assert!(stats::snapshot().is_empty());
     }
 }

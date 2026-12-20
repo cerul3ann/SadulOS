@@ -130,6 +130,21 @@ impl Frame<'_> {
         }
     }
 
+    /// Patch one cell only when its visible glyph or color actually differs.
+    /// The return value counts a real volatile write, never an attempted one.
+    pub(crate) fn cell_if_changed(&mut self, x: usize, y: usize, byte: u8, color: ColorCode) -> bool {
+        if x >= BUFFER_WIDTH || y >= BUFFER_HEIGHT {
+            return false;
+        }
+        let desired = ScreenChar { ascii_character: byte, color_code: color };
+        let cell = &mut self.buffer.chars[y][x];
+        if cell.read() == desired {
+            return false;
+        }
+        cell.write(desired);
+        true
+    }
+
     /// ASCII text on a single row; never wraps or scrolls.
     pub fn text(&mut self, x: usize, y: usize, text: &str, color: ColorCode) {
         if y >= BUFFER_HEIGHT {
@@ -866,4 +881,49 @@ fn unlocked_breakpoint_displays_diagnostic_and_preserves_enabled_interrupts() {
             })
         })
     }));
+}
+
+#[cfg(test)]
+#[test_case]
+fn frame_cell_patch_writes_only_when_glyph_or_color_differs_and_clips() {
+    x86_64::instructions::interrupts::without_interrupts(|| {
+        let face = ColorCode::new(Color::Black, Color::LightGray);
+        let cyan = ColorCode::new(Color::Black, Color::Cyan);
+        let (before, old_column, old_color, old_cell) = {
+            let mut writer = WRITER.lock();
+            let old_column = writer.column_position;
+            let old_color = writer.color_code;
+            let old_cell = writer.buffer.chars[24][79].read();
+            writer.column_position = 22;
+            writer.color_code = ColorCode(0x0a);
+            writer.buffer.chars[24][79].write(ScreenChar { ascii_character: b'Q', color_code: face });
+            (core::array::from_fn::<_, {BUFFER_WIDTH * BUFFER_HEIGHT}, _>(|i| {
+                writer.buffer.chars[i / BUFFER_WIDTH][i % BUFFER_WIDTH].read()
+            }), old_column, old_color, old_cell)
+        };
+        with_frame(|f| {
+            assert!(!f.cell_if_changed(79,24,b'Q',face));
+            assert!(!f.cell_if_changed(80,24,b'Q',face));
+            assert!(!f.cell_if_changed(79,25,b'Q',face));
+            assert!(!f.cell_if_changed(usize::MAX,usize::MAX,b'Q',face));
+            assert!(f.cell_if_changed(79,24,b'X',face));
+            assert!(!f.cell_if_changed(79,24,b'X',face));
+            assert!(f.cell_if_changed(79,24,b'X',cyan));
+            assert!(!f.cell_if_changed(79,24,b'X',cyan));
+        });
+        let mut writer = WRITER.lock();
+        assert_eq!(writer.column_position,22);
+        assert_eq!(writer.color_code,ColorCode(0x0a));
+        for (i, expected) in before.iter().enumerate() {
+            let actual = writer.buffer.chars[i / BUFFER_WIDTH][i % BUFFER_WIDTH].read();
+            if i == BUFFER_WIDTH * BUFFER_HEIGHT - 1 {
+                assert_eq!(actual,ScreenChar { ascii_character: b'X', color_code: cyan });
+            } else {
+                assert_eq!(actual,*expected);
+            }
+        }
+        writer.column_position = old_column;
+        writer.color_code = old_color;
+        writer.buffer.chars[24][79].write(old_cell);
+    });
 }
