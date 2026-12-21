@@ -7,7 +7,6 @@
 /.tools/
 /references/
 /demo/
-/dot-logs/
 /.github/
 /bors.toml
 /DEMO.md
